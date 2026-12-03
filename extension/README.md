@@ -13,9 +13,10 @@ Store rejects extensions that facilitate spam.
    The `key` in `manifest.json` pins the id to `cicgcidophbcmijifdjjmgphkhggaddi`,
    which the server allows by default (`web/extension.rs` `BUILT_IN_ID`).
 2. Click the Huntwell icon → the side panel opens → enter your Huntwell
-   (`http://localhost:5611` for `./dev.sh`) → **Sign in to Huntwell** → Allow.
-3. In Huntwell, open a draft under Outreach → **Queue for LinkedIn** / **Queue for Reddit**.
-4. In the panel, **Open & fill**. Read it, press Send. It is marked sent in
+   (`http://localhost:5611` for `./dev.sh`) → **Connect Huntwell** → Allow (the server field shows only on an unpacked build).
+3. In the panel's **People** tab, pick a search plan and press **Draft message** on someone
+   (or, in Huntwell, open a draft under Outreach → **Queue for LinkedIn** / **Queue for Reddit**).
+4. **Open & fill on LinkedIn**. Read it, press Send. It is marked sent in
    Huntwell (and logged on the contact, with the CRM module).
 
 ## Files
@@ -25,15 +26,19 @@ Store rejects extensions that facilitate spam.
 | `manifest.json` | MV3; side panel, `identity` (sign-in), `storage`, `tabs`; content scripts on linkedin.com and reddit.com |
 | `panel.*` | sign-in and the queue |
 | `background.js` | which queued message belongs to which tab; records "sent" |
+| `pagetools.js` | read a page, click, type: the only things done in a page, shared by the Assistant and the driver; none can send |
+| `driver.js` | LinkedIn: get the message into the message box, by a saved recipe or, failing that, the model (which then becomes the recipe) |
+| `sites.js` | which sites the Assistant may work on |
+| `assistant.js` | the Assistant tab: the conversation, and the four page tools (read, open, click, type) that run in the open tab; the model runs on the server |
 | `lib.js` | the server address, the key, calls to `/ext/v1` |
 | `content/common.js` | filling text the way the sites' editors notice, the on-page banner, "did it send" |
 | `content/linkedin.js`, `content/reddit.js` | each site's message box |
-| `icons/` | the app's ✦ mark (`UI/web/public/icon-512.png`) at 16/32/48/128 |
+| `icons/` | the app's emblem (the open-ring target) (`UI/web/public/icon-512.png`) at 16/32/48/128 |
 | `fonts/` | Lato 400/700/900 (latin, OFL — `OFL.txt`), bundled: an extension should not load fonts from Google |
 
 **Branding** follows the app: the tokens in `panel.css` (and the banner's in
 `content/common.js`) are copies of `UI/web/src/styles.css` — aubergine header,
-green primary, blue focus, the four-stop rainbow on the ✦ — so change them
+green primary, blue focus, the four-stop rainbow on the emblem — so change them
 there and here together. The banner lives in a shadow root, where `@font-face`
 is ignored, so `common.js` declares the bundled Lato on the page as
 `Huntwell Lato` (the fonts are `web_accessible_resources` for those two sites).

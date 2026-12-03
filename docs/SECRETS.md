@@ -214,7 +214,9 @@ locked down on its own terms:
   **MFA Optional with authenticator apps** if two-factor is wanted.
 - `AWS_COGNITO_KEY`/`_SECRET` is one IAM user allowed `AdminCreateUser`,
   `AdminSetUserPassword`, `AdminDeleteUser`, `AdminSetUserMFAPreference` and
-  `AdminGetUser` on **both** pools, and nothing else.
+  `AdminGetUser` on **both** pools, plus `DescribeUserPool` on the users' pool (its
+  password policy is the rule the sign-up forms apply; without it they apply the
+  policy recorded in `identity::PasswordPolicy::POOL_AS_SET`), and nothing else.
 - `*_CLIENT_SECRET` only if the app client has one. A client with a secret used
   without one is refused outright, with an error that blames the credentials.
 - `ADMIN_COGNITO_REGION` defaults to `COGNITO_REGION`.
@@ -244,7 +246,7 @@ role, leave the file out and let the environment supply them.
 Only a fixed list of names is read from this file — `KEY`, `SECRET`,
 `HUNTWELL_*`, `CURSOR_API_KEY`, `BROWSERBASE_*`, `STRIPE_*`, `COGNITO_*`, the
 model providers (`GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`,
-`DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, each with
+`DEEPSEEK_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`, each with
 an optional `*_BASE_URL`), the
 bootstrap `AWS_*` names and the per-service `AWS_*_KEY` / `AWS_*_SECRET` pairs. A line
 setting anything else is ignored, so a file in a working directory cannot set

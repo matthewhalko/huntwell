@@ -220,6 +220,9 @@ impl Pool {
 /// users; the detail goes to the log, where the operator reads it.
 pub const UNAVAILABLE: &str = "sign-in is temporarily unavailable — please try again in a few minutes";
 
+/// The pool already has a user by this name.
+pub const USERNAME_TAKEN: &str = "that email already has an account";
+
 /// The pool wants this person to set a new password (an operator reset it, or
 /// it was imported). Theirs to fix, with the reset flow — not an outage.
 pub const RESET_REQUIRED: &str = "this account needs a new password — use \"Forgot your password?\" to set one";
@@ -256,7 +259,7 @@ fn translate(operation: &str, body: &str) -> anyhow::Error {
             tracing::warn!("cognito {operation}: {kind}: {message}");
             anyhow!(RESET_REQUIRED)
         }
-        "UsernameExistsException" => anyhow!("that email already has an account"),
+        "UsernameExistsException" => anyhow!(USERNAME_TAKEN),
         "CodeMismatchException" | "EnableSoftwareTokenMFAException" => anyhow!("that code is not right — try the next one your app shows"),
         "ExpiredCodeException" => anyhow!("that sign-in took too long — start again"),
         "InvalidPasswordException" | "InvalidParameterException" => anyhow!("{message}"),
@@ -551,8 +554,33 @@ pub async fn create_user_in(kind: PoolKind, email: &str, password: &str) -> Resu
         .map(String::from)
         .ok_or_else(|| anyhow!("cognito did not return a sub for the new user"))?;
 
-    set_password_in(kind, email, password).await?;
+    // The user exists now and has no password. If the pool refuses this one
+    // (its policy is stricter than ours, or the call simply failed), the user
+    // is taken back: left behind, every later sign-up for the address is told
+    // it "already has an account" that nobody can sign in to.
+    if let Err(e) = set_password_in(kind, email, password).await {
+        if let Err(undo) = pool.call("AdminDeleteUser", json!({ "UserPoolId": pool.user_pool_id, "Username": email })).await {
+            tracing::error!("cognito: {email} was created, its password was refused, and the user could not be removed: {undo:#}");
+        }
+        return Err(e);
+    }
     Ok(sub)
+}
+
+/// The pool's password policy, as the pool itself reports it.
+pub async fn password_policy(kind: PoolKind) -> Result<crate::identity::PasswordPolicy> {
+    let pool = Pool::load_kind(kind)?;
+    let got = pool.call("DescribeUserPool", json!({ "UserPoolId": pool.user_pool_id })).await?;
+    let p = &got["UserPool"]["Policies"]["PasswordPolicy"];
+    let min = p["MinimumLength"].as_u64().ok_or_else(|| anyhow!("cognito did not return a password policy"))?;
+    let on = |k: &str| p[k].as_bool().unwrap_or(false);
+    Ok(crate::identity::PasswordPolicy {
+        min: min as usize,
+        upper: on("RequireUppercase"),
+        lower: on("RequireLowercase"),
+        digit: on("RequireNumbers"),
+        symbol: on("RequireSymbols"),
+    })
 }
 
 /// The subject of an existing user, by name.

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AgGridReact } from 'ag-grid-react'
 import type { ColDef, GridOptions } from 'ag-grid-community'
 import 'ag-grid-community/styles/ag-grid.css'
@@ -27,6 +27,8 @@ export interface GridProps<T> {
   /// Hide the rows (or the whole grid) until the first fetch lands.
   loading?: boolean
   options?: GridOptions<T>
+  /// Which columns give way on a narrow window, and in what order (`DropOrder`).
+  drop?: DropOrder
 }
 
 /// Phone-width layout, where a grid keeps only the columns that name the row
@@ -41,6 +43,37 @@ export function useNarrow() {
     return () => mq.removeEventListener('change', fn)
   }, [])
   return on
+}
+
+/// Which columns give way when the window is too narrow for all of them.
+///
+/// Columns share the grid's width (flex), so on a narrow window every column
+/// used to shrink together and the one that matters most — an email — was cut
+/// off. Instead a page says how much room each column needs (`minWidth`) and
+/// which may be dropped: the grid's `drop`, a number per column id (its
+/// `colId`, else its `field`). When the minimums no longer fit, the column
+/// with the highest number goes first, then the next, until what is left fits
+/// at full width. A column not named in `drop` always stays. Nothing is lost:
+/// a dropped column is still in the row's dialog and the CSV.
+export type DropOrder = Record<string, number>
+
+const DEFAULT_MIN = 60
+
+function fitColumns<T>(columns: ColDef<T>[], width: number, drop?: DropOrder): ColDef<T>[] {
+  if (!width || !drop) return columns
+  const need = (c: ColDef<T>) => (c.flex === 0 && c.width ? c.width : (c.minWidth ?? DEFAULT_MIN))
+  const order = (c: ColDef<T>) => drop[String(c.colId ?? c.field ?? '')]
+  const shown = columns.filter((c) => !c.hide)
+  let total = shown.reduce((a, c) => a + need(c), 0)
+  const dropped = new Set<ColDef<T>>()
+  // Highest order first.
+  const candidates = shown.filter((c) => order(c) !== undefined).sort((a, b) => order(b)! - order(a)!)
+  for (const c of candidates) {
+    if (total <= width) break
+    dropped.add(c)
+    total -= need(c)
+  }
+  return dropped.size ? columns.map((c) => (dropped.has(c) ? { ...c, hide: true } : c)) : columns
 }
 
 /// A column that only ever holds a short link ("open ↗"): kept narrow and out
@@ -163,17 +196,58 @@ export default function Grid<T>(props: GridProps<T>) {
   return <TableGrid {...props} />
 }
 
-function TableGrid<T>({ rows, columns, getRowId, onRowClick, visibleRows = 12, fill, loading, options }: GridProps<T>) {
+function TableGrid<T>({ rows, columns, getRowId, onRowClick, visibleRows = 12, fill, loading, options, drop }: GridProps<T>) {
   // Sensible for every table we have: sortable, resizable, and text that is
   // too long ellipsises rather than pushing the column wide. Every column
   // flexes by default, so together they always fill the grid exactly, in the
   // proportions each page gives them. (AG Grid's "size to fit" is not used:
   // run on top of flex it flattens every column to an equal share.) Pages
-  // drop columns at phone width (`useNarrow`) so what is left always fits.
+  // say which columns may give way on a narrow window (`drop`).
   const defaultColDef = useMemo<ColDef<T>>(
     () => ({ sortable: true, resizable: true, minWidth: 60, flex: 1, suppressMovable: false }),
     [],
   )
+
+  // The grid's own width decides which droppable columns show (`fitColumns`).
+  // Measured before paint, so the first frame already has the right columns.
+  const box = useRef<HTMLDivElement>(null)
+  const [width, setWidth] = useState(0)
+  const empty = loading && rows.length === 0
+  useLayoutEffect(() => {
+    const el = box.current
+    if (!el) return
+    setWidth(el.clientWidth)
+    const ro = new ResizeObserver(() => setWidth(el.clientWidth))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [empty])
+  const fitted = useMemo(() => fitColumns(columns, width, drop), [columns, width, drop])
+
+  // `fill`: the room between the grid's top and the bottom of the page's
+  // scrolling pane, measured (the pages are ordinary flowing documents, so
+  // there is no flex parent to stretch into). Whatever sits under the grid, a
+  // pager say, keeps its room. Remeasured when the window or anything above
+  // the grid changes size.
+  const [room, setRoom] = useState(0)
+  useLayoutEffect(() => {
+    const el = box.current
+    const pane = el?.closest('.pane') as HTMLElement | null
+    if (!fill || !el || !pane) return
+    const content = el.closest('.content') as HTMLElement | null
+    const measure = () => {
+      const top = el.getBoundingClientRect().top - pane.getBoundingClientRect().top + pane.scrollTop
+      let below = content ? parseFloat(getComputedStyle(content).paddingBottom) || 0 : 0
+      for (let n = el.nextElementSibling as HTMLElement | null; n; n = n.nextElementSibling as HTMLElement | null) {
+        below += n.offsetHeight + (parseFloat(getComputedStyle(n).marginTop) || 0)
+      }
+      setRoom(Math.floor(pane.clientHeight - top - below))
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(pane)
+    if (content) ro.observe(content)
+    return () => ro.disconnect()
+  }, [fill, empty])
 
   // Nothing to measure yet: keep the card, show the spinner where the rows
   // will be, and do not flash an empty header row.
@@ -185,13 +259,19 @@ function TableGrid<T>({ rows, columns, getRowId, onRowClick, visibleRows = 12, f
     )
   }
 
-  const height = Math.min(rows.length + 1, visibleRows) * 44 + 8
+  // Exactly the header (40) and the rows shown (44 each), plus the card's own
+  // border and a pixel of slack so no scrollbar appears. Any more than that
+  // reads as a last row taller than the rest.
+  // A filling grid takes the room there is (never under five rows), and no
+  // more than its rows need, so a short list has no empty space or scrollbar.
+  const tall = (n: number) => 40 + n * 44 + 3
+  const height = fill && room > 0 ? Math.min(tall(rows.length), Math.max(room, tall(5))) : tall(Math.min(rows.length, visibleRows - 1))
 
   return (
-    <div className={'card pad0 hw-grid ag-theme-quartz' + (fill ? ' fill' : '')} style={fill ? undefined : { height }}>
+    <div ref={box} className={'card pad0 hw-grid ag-theme-quartz' + (fill ? ' fill' : '')} style={{ height }}>
       <AgGridReact<T>
         rowData={rows}
-        columnDefs={columns}
+        columnDefs={fitted}
         defaultColDef={defaultColDef}
         // Columns always fit the width (above); a sideways scrollbar would only
         // ever appear for a sliver of overflow, so it is never shown.

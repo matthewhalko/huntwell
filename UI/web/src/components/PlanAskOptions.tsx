@@ -1,5 +1,7 @@
-import React, { useMemo, useState } from 'react'
-import { Effort, EFFORTS } from '../api'
+import React, { useEffect, useMemo, useState } from 'react'
+import { ContactField, Effort, EFFORTS, mustHaveGroups } from '../api'
+import { impliedMustHaves, readsAsPeople } from '../peopleSearch'
+import { TickIcon } from './icons'
 import { useAuth } from '../auth'
 import { Picker } from './Picker'
 
@@ -87,8 +89,18 @@ export function usePlanAsk() {
     () => (allowedKinds?.length ? KIND_OPTIONS.filter((o) => o.value === 'auto' || allowedKinds.includes(o.value)) : KIND_OPTIONS),
     [allowedKinds?.join(',')],
   )
+  // Must-haves for a people search (`MustHaveChips`). `people` is whether the
+  // chips are showing; `require` is null until a chip is touched, and until
+  // then the prompt's own words decide.
+  const [people, setPeople] = useState(false)
+  const [require, setRequire] = useState<ContactField[] | null>(null)
+  // Any one of the ticked details is enough, instead of all of them. The
+  // default: ticking everything wanted as "all" kept almost nobody.
+  const [requireAny, setRequireAny] = useState(true)
   const body = (brief: string) => ({
     brief,
+    // Sent only when the chips were on screen: otherwise the server decides.
+    require: people ? [...(requireAny ? ['any'] : []), ...(require ?? impliedMustHaves(brief))] : undefined,
     name: name.trim(),
     target,
     effort,
@@ -96,7 +108,59 @@ export function usePlanAsk() {
     sites: sites.join(', '),
     kind,
   })
-  return { name, setName, target, setTarget, effort, setEffort, kind, setKind, cols, setCols, sites, setSites, kindOptions, body }
+  return { name, setName, target, setTarget, effort, setEffort, kind, setKind, cols, setCols, sites, setSites, kindOptions, body, people, setPeople, require, setRequire, requireAny, setRequireAny }
+}
+
+const MUST_HAVES: { value: ContactField; label: string }[] = [
+  { value: 'work_email', label: 'Work email' },
+  { value: 'personal_email', label: 'Personal email' },
+  { value: 'shared_email', label: 'Shared inbox' },
+  { value: 'phone', label: 'Phone number' },
+  { value: 'linkedin', label: 'LinkedIn profile' },
+  { value: 'work_address', label: 'Business address' },
+  { value: 'home_address', label: 'Home address' },
+]
+
+/// Under the prompt, once it reads as a search for people: what each person
+/// must come with to be kept. It appears a moment after the typing stops
+/// (`readsAsPeople`, word patterns, in the browser), or at once when "People
+/// and companies" is picked; a table with its own columns, a report or files
+/// never show it.
+export function MustHaveChips({ ask, brief, disabled }: { ask: ReturnType<typeof usePlanAsk>; brief: string; disabled?: boolean }) {
+  const { kind, cols, people, setPeople, require, setRequire, requireAny, setRequireAny } = ask
+  const hasCols = cols.some((c) => c.name.trim())
+  useEffect(() => {
+    if (kind === 'prospects') return setPeople(true)
+    if (kind !== 'auto' || hasCols) return setPeople(false)
+    const t = setTimeout(() => setPeople(readsAsPeople(brief)), 500)
+    return () => clearTimeout(t)
+  }, [brief, kind, hasCols, setPeople])
+  if (!people) return null
+  const on = require ?? impliedMustHaves(brief)
+  const toggle = (f: ContactField) => setRequire(on.includes(f) ? on.filter((x) => x !== f) : [...on, f])
+  const oneKind = mustHaveGroups(on) < 2
+  return (
+    <div className="ask-must">
+      <span className="ask-must-label">Only keep people with</span>
+      {MUST_HAVES.map((m) => (
+        <button key={m.value} type="button" className={'must-chip' + (on.includes(m.value) ? ' on' : '')} aria-pressed={on.includes(m.value)} disabled={disabled} onClick={() => toggle(m.value)}>
+          {on.includes(m.value) && <TickIcon size={13} />} {m.label}
+        </button>
+      ))}
+      {on.length > 1 && (
+        <div className="seg small must-mode">
+          {/* Two ticks of one kind (two sorts of email) are alternatives
+              already: the choice is shown as it stands, "All" out of reach. */}
+          <button type="button" className={requireAny || oneKind ? '' : 'active'} disabled={disabled || oneKind} onClick={() => setRequireAny(false)}>
+            All of these
+          </button>
+          <button type="button" className={requireAny || oneKind ? 'active' : ''} disabled={disabled} onClick={() => setRequireAny(true)}>
+            Any of these
+          </button>
+        </div>
+      )}
+    </div>
+  )
 }
 
 export function PlanAskOptions({ ask }: { ask: ReturnType<typeof usePlanAsk> }) {

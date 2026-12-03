@@ -1,7 +1,8 @@
 import React from 'react'
+import { BrandMark } from './icons'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { ThemeToggle } from '../theme'
-import { useAuth } from '../auth'
+import { useAdvanced, useAuth } from '../auth'
 import { api, hasModule } from '../api'
 import { browserZone } from './Setup'
 import { Workspace } from '../api'
@@ -15,7 +16,10 @@ function Ico({ children }: { children: React.ReactNode }) {
   )
 }
 
-const allLinks: { to: string; label: string; end?: boolean; module?: string; ico: React.ReactNode }[] = [
+/// `advanced`: shown only in advanced mode (the top bar's toggle). Basic mode is
+/// the pages a search needs: start one, see its runs (a plan's Results tab is
+/// what they found), pay, settings.
+const allLinks: { to: string; label: string; end?: boolean; module?: string; advanced?: boolean; ico: React.ReactNode }[] = [
   {
     to: '/app',
     label: 'Home',
@@ -49,17 +53,9 @@ const allLinks: { to: string; label: string; end?: boolean; module?: string; ico
     ),
   },
   {
-    to: '/app/prospects',
-    label: 'Results',
-    ico: (
-      <Ico>
-        <path d="M12 3l1.9 5.8L20 12l-6.1 3.2L12 21l-1.9-5.8L4 12l6.1-3.2z" />
-      </Ico>
-    ),
-  },
-  {
     to: '/app/outreach',
     label: 'Outreach',
+    advanced: true,
     ico: (
       <Ico>
         <path d="M22 2 11 13" />
@@ -72,6 +68,7 @@ const allLinks: { to: string; label: string; end?: boolean; module?: string; ico
     label: 'CRM',
     // Only for a workspace an operator switched the CRM module on for.
     module: 'crm',
+    advanced: true,
     ico: (
       <Ico>
         <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
@@ -95,6 +92,7 @@ const allLinks: { to: string; label: string; end?: boolean; module?: string; ico
   {
     to: '/app/api-access',
     label: 'API',
+    advanced: true,
     ico: (
       <Ico>
         <circle cx="8" cy="16" r="3" />
@@ -169,8 +167,60 @@ function usePhone(): boolean {
   return is
 }
 
+/// The workspace someone is working in, as a pill on the chrome, and the
+/// others to switch to. Its own list rather than the browser's `<select>`:
+/// that one opens in the system's colours whatever the app's theme is.
+function WorkspaceSwitch({ spaces, current, onPick }: { spaces: Workspace[]; current?: number; onPick: (id: number) => void }) {
+  const [open, setOpen] = React.useState(false)
+  const box = React.useRef<HTMLDivElement>(null)
+  React.useEffect(() => {
+    if (!open) return
+    const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false)
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
+    document.addEventListener('mousedown', away)
+    window.addEventListener('keydown', esc)
+    return () => {
+      document.removeEventListener('mousedown', away)
+      window.removeEventListener('keydown', esc)
+    }
+  }, [open])
+  const label = (w: Workspace) => (w.own ? `${w.name} (you)` : w.name)
+  const now = spaces.find((w) => w.workspace_id === current)
+  return (
+    <div className="ws-menu" ref={box}>
+      <button type="button" className="ws-switch" aria-haspopup="menu" aria-expanded={open} title="Which workspace you're working in" onClick={() => setOpen(!open)}>
+        <span className="ws-name">{now ? label(now) : 'Workspace'}</span>
+        <span className="ws-caret" aria-hidden>
+          ▾
+        </span>
+      </button>
+      {open && (
+        <div className="more-list ws-list" role="menu">
+          {spaces.map((w) => (
+            <button
+              key={w.workspace_id}
+              type="button"
+              role="menuitemradio"
+              aria-checked={w.workspace_id === current}
+              className={w.workspace_id === current ? 'on' : ''}
+              onClick={() => {
+                setOpen(false)
+                if (w.workspace_id !== current) onPick(w.workspace_id)
+              }}
+            >
+              <span className="ws-name">{label(w)}</span>
+              {w.workspace_id === current && <span aria-hidden>✓</span>}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export default function Layout() {
-  const { me, refresh } = useAuth()
+  const { me, refresh, setAdvanced } = useAuth()
+  const advanced = useAdvanced()
   // Which workspaces this person can work in. One is the normal case, and then
   // there is nothing to choose between, so the switcher stays hidden.
   const [spaces, setSpaces] = React.useState<Workspace[]>([])
@@ -201,7 +251,7 @@ export default function Layout() {
       .then(() => refresh())
       .catch(() => {})
   }, [me?.timezone, me?.timezone_auto, me?.onboarded])
-  const links = allLinks.filter((l) => !l.module || hasModule(me, l.module))
+  const links = allLinks.filter((l) => (!l.module || hasModule(me, l.module)) && (!l.advanced || advanced))
   const nav = useNavigate()
   const loc = useLocation()
   const phone = usePhone()
@@ -262,26 +312,23 @@ export default function Layout() {
       <div className="topbar">
         {/* The wordmark goes home, the way every other site's does. */}
         <Link to="/app" className="topbar-brand" title="Huntwell — home">
-          <span className="grad-text spark" aria-hidden>
-            ✦
-          </span>
+          <BrandMark className="spark" />
           <span>huntwell</span>
         </Link>
         <div className="who">
-          {spaces.length > 1 && (
-            <select
-              className="ws-switch"
-              value={me?.workspace_id ?? ''}
-              onChange={(e) => switchTo(+e.target.value)}
-              title="Which workspace you're working in"
-            >
-              {spaces.map((w) => (
-                <option key={w.workspace_id} value={w.workspace_id}>
-                  {w.own ? `${w.name} (you)` : w.name}
-                </option>
-              ))}
-            </select>
-          )}
+          {spaces.length > 1 && <WorkspaceSwitch spaces={spaces} current={me?.workspace_id} onPick={switchTo} />}
+          <button
+            className={'adv-toggle' + (advanced ? ' on' : '')}
+            role="switch"
+            aria-checked={advanced}
+            onClick={() => setAdvanced(!advanced)}
+            title={advanced ? 'Advanced mode is on' : 'Advanced mode is off'}
+          >
+            <span className="adv-track" aria-hidden>
+              <span className="adv-knob" />
+            </span>
+            <span className="adv-label">Advanced</span>
+          </button>
           <ThemeToggle />
         </div>
       </div>

@@ -10,7 +10,6 @@ import PlanNew from './pages/PlanNew'
 import PlanDetail from './pages/PlanDetail'
 import Runs from './pages/Runs'
 import RunView from './pages/RunView'
-import Prospects from './pages/Prospects'
 import Outreach from './pages/Outreach'
 import Crm, { ContactPage } from './pages/Crm'
 import ExtensionAuthorize from './pages/ExtensionAuthorize'
@@ -97,7 +96,9 @@ export default function App() {
         {/* Anything already pointing at the old word still lands. */}
         <Route path="runs" element={<Navigate to="/app/executions" replace />} />
         <Route path="runs/:id" element={<RunRedirect />} />
-        <Route path="prospects" element={<Prospects />} />
+        {/* The cross-plan Results page is gone; a plan's own Results tab is
+            where results live. Old links still land. */}
+        <Route path="prospects" element={<Navigate to="/app/plans" replace />} />
         <Route path="outreach" element={<Outreach />} />
         <Route path="crm" element={<Crm />} />
         <Route path="crm/:id" element={<ContactPage />} />

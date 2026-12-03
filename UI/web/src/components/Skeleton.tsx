@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { BrandMark } from './icons'
 
 /**
  * Placeholders shaped like what is loading, instead of a blank page or a
@@ -89,9 +90,7 @@ export function AppSkeleton() {
     <div className="shell" aria-busy="true" aria-label="Loading">
       <div className="topbar">
         <span className="topbar-brand">
-          <span className="grad-text spark" aria-hidden>
-            ✦
-          </span>
+          <BrandMark className="spark" />
           <span>huntwell</span>
         </span>
       </div>
@@ -196,7 +195,7 @@ export function SiteSkeleton() {
     <div className="landing" aria-busy="true" aria-label="Loading">
       <header className="site-head">
         <span className="brand" style={{ color: 'var(--text)' }}>
-          <span className="grad-text">✦</span>
+          <BrandMark />
           <span className="word">huntwell</span>
         </span>
         <div className="skel-nav" aria-hidden>

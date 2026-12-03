@@ -9,7 +9,7 @@ pub const HTML: &str = r##"<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Huntwell Admin</title>
-<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="icon" type="image/png" href="/favicon.png?v=2">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Lato:wght@400;700;900&display=swap" rel="stylesheet">
 <link href="https://cdn.jsdelivr.net/npm/ag-grid-community@31.3.2/styles/ag-grid.css" rel="stylesheet">
@@ -126,6 +126,15 @@ body{margin:0;font-family:var(--font);font-size:14.5px;line-height:1.5;backgroun
 .rail .spacer{flex:1}
 .page{display:flex;flex-direction:column;gap:1.1rem}
 .page.hide{display:none}
+.dbg details{border-top:1px solid var(--border);padding:.7rem 0}
+.dbg summary{cursor:pointer;font-weight:700}
+.dbg summary .muted{font-weight:400;margin-left:.4rem}
+.dbg pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);border:1px solid var(--border);border-radius:var(--radius-sm);padding:.7rem;margin:.6rem 0 0;max-height:26rem;overflow:auto;font-family:var(--mono);font-size:.8rem}
+.dbg table{margin-top:.5rem}.dbg td:last-child{width:auto;white-space:normal}
+.dbg .kv{display:grid;grid-template-columns:12rem 1fr;gap:.3rem .8rem;margin-top:.6rem;font-size:.88rem}
+.dbg .kv b{color:var(--text-2);font-weight:700}
+.dbg tr.pick{cursor:pointer}.dbg tr.pick:hover td{background:var(--surface-2)}.dbg tr.on td{background:var(--info-bg)}
+#dbg-runs tr{cursor:pointer}#dbg-runs tr:hover td{background:var(--surface-2)}#dbg-runs tr.on td{background:var(--info-bg)}
 .page .page-head{margin-bottom:0}
 a{color:var(--link);text-decoration:none}
 a:hover{text-decoration:underline}
@@ -137,8 +146,8 @@ h2{font-size:1.05rem;letter-spacing:-.01em}
 .topbar{grid-row:1;grid-column:1/-1;background:var(--chrome);color:#fff;display:flex;align-items:center;justify-content:space-between;
   gap:1rem;padding:.55rem 1.2rem .55rem 0;min-height:48px}
 /* the whole logo lockup over the rail column, as in the app */
-.brand{display:flex;align-items:center;gap:.3rem;padding-left:18px;color:#fff;font-weight:900;font-size:1.32rem;letter-spacing:-.02em;user-select:none}
-.brand .spark{font-size:1.2em;line-height:1;display:inline-block;transition:transform .25s var(--ease-spring)}
+.brand{display:flex;align-items:center;gap:.22em;padding-left:18px;color:#fff;font-weight:900;font-size:1.32rem;letter-spacing:-.02em;user-select:none}
+.brand .spark{width:1em;height:1em;flex:none;transition:transform .25s var(--ease-spring)}
 .brand:hover .spark{transform:rotate(20deg) scale(1.1)}
 .grad-text{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
 /* "admin" reads as a label on the product, not as part of the wordmark */
@@ -226,6 +235,8 @@ td.row>button:last-child{margin-right:0}
   background:var(--bad-bg);color:var(--bad);font-size:.92rem;line-height:1.45;border:1px solid transparent}
 .notice.info{background:var(--info-bg);color:var(--text)}
 .notice[hidden]{display:none}
+/* `hidden` on a button did nothing: `button{display:inline-flex}` outranks the browser's own rule. */
+[hidden]{display:none!important}
 .notice .ico{flex:none;font-weight:700}
 .notice b{font-weight:700}
 .badge.warn{background:var(--warn-bg);color:var(--warn);border-color:transparent}
@@ -305,15 +316,7 @@ button.more{padding:.2rem .55rem;font-size:1rem;line-height:1;letter-spacing:.08
 .rowmenu hr{border:none;border-top:1px solid var(--border);margin:.3rem .2rem}
 #deldlg .notice{margin:.4rem 0 1rem}
 
-/* ---------- support: inbox, chat, who it is ---------- */
-.rail-item .tile{position:relative}
-.rail-badge{position:absolute;top:-4px;right:-6px;min-width:17px;height:17px;padding:0 4px;border-radius:999px;background:var(--brand-pink);
-  color:#fff;font-size:10px;font-weight:900;line-height:17px;text-align:center;box-shadow:0 0 0 2px var(--chrome)}
-.rail-badge[hidden]{display:none}
-.seg{display:inline-flex;border:1px solid var(--border-strong);border-radius:8px;overflow:hidden}
-.seg button{border:0;border-radius:0;box-shadow:none;background:var(--surface);color:var(--text-2);padding:.4rem .85rem;font-size:.86rem;transform:none}
-.seg button+button{border-left:1px solid var(--border-strong)}
-.seg button.on{background:var(--accent-soft);color:var(--text)}
+/* ---------- support: the Slack connection ---------- */
 .sup-slack{display:flex;align-items:center;gap:.8rem;flex-wrap:wrap;padding:.8rem 1.1rem}
 .sup-slack .lbl{font-weight:700}
 .sup-slack input{flex:1;min-width:14rem;font-family:var(--mono);font-size:.82rem}
@@ -323,39 +326,6 @@ button.more{padding:.2rem .55rem;font-size:1rem;line-height:1;letter-spacing:.08
 .sup-slack .fields label{font-size:.84rem;color:var(--text-2)}
 .sup-slack textarea.manifest{display:none;flex-basis:100%;height:11rem;font-family:var(--mono);font-size:.76rem}
 .sup-slack textarea.manifest.on{display:block}
-.sup-wrap{display:grid;grid-template-columns:minmax(240px,320px) minmax(0,1fr);height:calc(100vh - 15rem);min-height:460px}
-.sup-list{border-right:1px solid var(--border);overflow-y:auto;overflow-x:hidden;min-width:0}
-.sup-item{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--border);border-radius:0;box-shadow:none;background:none;
-  padding:.75rem .95rem;font-weight:400;transform:none;cursor:pointer}
-.sup-item:hover{background:var(--surface-2);box-shadow:none}
-.sup-item.on{background:var(--accent-soft)}
-.sup-item .top{display:flex;justify-content:space-between;gap:.5rem;align-items:baseline}
-.sup-item .nm{font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.sup-item.unread .nm::before{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--brand-pink);margin-right:.4rem;vertical-align:1px}
-.sup-item .when{flex:none;font-size:.75rem;color:var(--text-3)}
-.sup-item .snip{display:block;color:var(--text-2);font-size:.85rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:.1rem}
-.sup-empty{padding:2rem 1.2rem;color:var(--text-2);text-align:center}
-.sup-thread{display:grid;grid-template-rows:auto auto 1fr auto;min-height:0}
-.sup-head{display:flex;justify-content:space-between;gap:.8rem;align-items:flex-start;flex-wrap:wrap;padding:.85rem 1.1rem;border-bottom:1px solid var(--border)}
-.sup-head h2{margin:0;font-size:1.05rem}
-.sup-head .sub{color:var(--text-2);font-size:.84rem}
-.sup-info{display:flex;gap:.4rem 1.2rem;flex-wrap:wrap;padding:.6rem 1.1rem;border-bottom:1px solid var(--border);background:var(--surface-2);font-size:.84rem}
-.sup-info b{font-weight:700}
-.sup-info .k{color:var(--text-3);margin-right:.3rem}
-.sup-msgs{overflow-y:auto;padding:1rem 1.1rem;display:flex;flex-direction:column;gap:.55rem;min-height:0}
-.sup-msg{max-width:min(36rem,80%);padding:.55rem .8rem;border-radius:12px;background:var(--surface-2);border:1px solid var(--border);
-  white-space:pre-wrap;overflow-wrap:anywhere;align-self:flex-start}
-.sup-msg.op{align-self:flex-end;background:var(--accent-soft);border-color:transparent}
-.sup-msg .sup-shot{display:block;max-width:100%;max-height:16rem;border-radius:8px;border:1px solid var(--border);margin-bottom:.35rem}
-.sup-msg .meta{display:block;font-size:.72rem;color:var(--text-3);margin-top:.2rem}
-.sup-reply{border-top:1px solid var(--border);padding:.75rem 1.1rem;display:flex;flex-direction:column;gap:.5rem}
-.sup-reply textarea{font-family:var(--font);font-size:.95rem;min-height:84px}
-.sup-reply .row{justify-content:space-between}
-@media (max-width:900px){
-  .sup-wrap{grid-template-columns:1fr;height:auto}
-  .sup-list{max-height:260px;border-right:0;border-bottom:1px solid var(--border)}
-  .sup-thread{min-height:520px}
-}
 
 /* ---------- AG Grid, dressed in the house theme ---------- */
 #route-grid{height:380px}
@@ -372,7 +342,7 @@ button.more{padding:.2rem .55rem;font-size:1rem;line-height:1;letter-spacing:.08
 <body>
 <div class="shell noauth" id="shell">
 <div class="topbar">
-  <span class="brand"><span class="grad-text spark" aria-hidden>&#10022;</span><span>huntwell</span><span class="tag">admin</span></span>
+  <span class="brand"><svg class="spark" viewBox="4 4 56 56" aria-hidden="true"><defs><linearGradient id="hw-mark" x1="0" y1=".2" x2="1" y2=".8"><stop offset="0" stop-color="#36c5f0"/><stop offset=".38" stop-color="#2eb67d"/><stop offset=".66" stop-color="#ecb22e"/><stop offset="1" stop-color="#e01e5a"/></linearGradient></defs><circle cx="32" cy="32" r="5" fill="url(#hw-mark)"/><circle cx="32" cy="32" r="13.5" fill="none" stroke="url(#hw-mark)" stroke-width="5"/><path d="M55.18 25.79A24 24 0 1 1 38.21 8.82" fill="none" stroke="url(#hw-mark)" stroke-width="5" stroke-linecap="round"/></svg><span>huntwell</span><span class="tag">admin</span></span>
   <span class="who">
     <button class="iconbtn" id="theme" onclick="flipTheme()" title="Toggle theme" aria-label="Toggle theme"></button>
     <span id="who"></span>
@@ -383,11 +353,13 @@ button.more{padding:.2rem .55rem;font-size:1rem;line-height:1;letter-spacing:.08
   <nav class="rail-nav">
     <a class="rail-item" href="#/home" data-page="home" title="Home"><span class="tile"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 10.5 9-7.5 9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg></span><span class="rlbl">Home</span></a>
     <a class="rail-item" href="#/users" data-page="users" title="Users"><span class="tile"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span><span class="rlbl">Users</span></a>
-    <a class="rail-item" href="#/support" data-page="support" title="Support"><span class="tile"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span class="rail-badge" id="sup-badge" hidden></span></span><span class="rlbl">Support</span></a>
+    <a class="rail-item" href="#/support" data-page="support" title="Support"><span class="tile"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></span><span class="rlbl">Support</span></a>
+    <a class="rail-item" href="#/alerts" data-page="alerts" title="Alerts"><span class="tile"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg></span><span class="rlbl">Alerts</span></a>
     <a class="rail-item" href="#/models" data-page="models" title="Models"><span class="tile"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2M9 2v2M15 20v2M9 20v2M2 15h2M2 9h2M20 15h2M20 9h2"/></svg></span><span class="rlbl">Models</span></a>
     <a class="rail-item" href="#/routing" data-page="routing" title="Routing"><span class="tile"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg></span><span class="rlbl">Routing</span></a>
     <a class="rail-item" href="#/schedule" data-page="schedule" title="Schedule"><span class="tile"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="17" rx="2"/><path d="M16 2v4M8 2v4M3 10h18M7 14h4M9 17h6"/></svg></span><span class="rlbl">Schedule</span></a>
     <a class="rail-item" href="#/logs" data-page="logs" title="Logs"><span class="tile"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 21h12a2 2 0 0 0 2-2v-2H10v2a2 2 0 1 1-4 0V5a2 2 0 1 0-4 0v3h4"/><path d="M19 17V5a2 2 0 0 0-2-2H4"/><path d="M15 8h-5M15 12h-5"/></svg></span><span class="rlbl">Logs</span></a>
+    <a class="rail-item" href="#/debug" data-page="debug" title="Debugger"><span class="tile"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="6" width="8" height="14" rx="4"/><path d="M19 7l-3 2M5 7l3 2M19 19l-3-2M5 19l3-2M20 13h-4M4 13h4M10 4l1 2M14 4l-1 2"/></svg></span><span class="rlbl">Debugger</span></a>
   </nav>
   <div class="spacer"></div>
   <button class="rail-item" onclick="logout()" title="Sign out"><span class="tile"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></svg></span><span class="rlbl">Sign out</span></button>
@@ -416,7 +388,7 @@ button.more{padding:.2rem .55rem;font-size:1rem;line-height:1;letter-spacing:.08
   <label for="fr-email">Your email</label><input id="fr-email" type="email" autocomplete="username">
   <label for="fr-pass">Choose a password</label>
   <input id="fr-pass" type="password" autocomplete="new-password">
-  <div class="sub" style="margin-top:.35rem">At least 12 characters.</div>
+  <div class="sub" style="margin-top:.35rem">At least 12 characters, with upper and lower case, a digit and a symbol.</div>
   <div class="row" style="margin-top:1rem"><button class="primary" onclick="claim()">Create operator</button>
   </div>
   <div id="fr-err" class="notice" role="alert" hidden></div>
@@ -478,6 +450,8 @@ button.more{padding:.2rem .55rem;font-size:1rem;line-height:1;letter-spacing:.08
         <input id="wl-email" type="email" placeholder="name@company.com" autocomplete="off" onkeydown="if(event.key==='Enter')inviteSomeone()"></div>
       <div style="flex:1;min-width:160px"><label for="wl-name">Name <span class="muted">(optional)</span></label>
         <input id="wl-name" autocomplete="off" maxlength="80" onkeydown="if(event.key==='Enter')inviteSomeone()"></div>
+      <div style="width:150px"><label for="wl-credit">Credit on sign-up <span class="muted">($)</span></label>
+        <input id="wl-credit" type="number" min="0" max="1000" step="1" placeholder="0" autocomplete="off" onkeydown="if(event.key==='Enter')inviteSomeone()"></div>
       <button class="primary" id="wl-btn" onclick="inviteSomeone()">Send invitation</button>
     </div>
     <div id="wl-note" class="notice" role="status" hidden style="margin-top:.8rem"></div>
@@ -501,15 +475,20 @@ button.more{padding:.2rem .55rem;font-size:1rem;line-height:1;letter-spacing:.08
 <section class="page hide" data-page="support">
   <div class="page-head">
     <div><h1>Support</h1>
-      <div class="sub">Chats from the website and the app. Answer here or in the chat's Slack thread: your reply shows up in their chat, and is emailed to them if they have left the page.</div></div>
-    <div class="seg" id="sup-filter" role="group" aria-label="Show">
-      <button data-f="open" class="on" onclick="supFilter('open')">Open</button><button data-f="closed" onclick="supFilter('closed')">Closed</button><button data-f="all" onclick="supFilter('all')">All</button>
-    </div>
+      <div class="sub">Every chat from the website and the app is a thread in your Slack channel. Reply in the thread to answer.</div></div>
   </div>
   <div class="card sup-slack" id="sup-slack"></div>
-  <div class="card pad0 sup-wrap">
-    <div class="sup-list" id="sup-list"><div class="sup-empty">Loading…</div></div>
-    <div class="sup-thread" id="sup-thread"><div class="sup-empty" style="grid-row:1/-1;align-self:center">Pick a chat on the left.</div></div>
+</section>
+
+<section class="page hide" data-page="alerts">
+  <div class="page-head">
+    <div><h1>Alerts</h1>
+      <div class="sub">A Slack message to your own channel when something happens. Each event takes its own incoming webhook.</div></div>
+  </div>
+  <div class="card">
+    <table><thead><tr><th style="width:11rem">Event</th><th>Slack webhook</th><th style="width:15rem"></th></tr></thead>
+    <tbody id="alerts"></tbody></table>
+    <div class="muted" style="margin-top:.8rem;font-size:.84rem">Make a webhook at <a href="https://api.slack.com/apps" target="_blank" rel="noopener">api.slack.com/apps</a>: your app → <b>Incoming Webhooks</b> → <b>Add New Webhook to Workspace</b>, and pick the channel.</div>
   </div>
 </section>
 
@@ -522,6 +501,10 @@ button.more{padding:.2rem .55rem;font-size:1rem;line-height:1;letter-spacing:.08
     </div>
     <table><thead><tr><th style="width:9rem">Stage</th><th>Model</th><th>What it does</th></tr></thead>
     <tbody id="models"></tbody></table>
+    <h3 style="margin:1.4rem 0 .2rem">By kind of plan</h3>
+    <div class="sub" style="margin-bottom:.5rem">A model chosen here is used for that kind of plan in place of the one above.</div>
+    <div style="overflow-x:auto"><table style="min-width:720px"><thead><tr><th style="width:11rem">Kind of plan</th><th>Draft</th><th>Search</th><th>Lookup</th><th>Planner</th></tr></thead>
+    <tbody id="models-typed"></tbody></table></div>
     <div class="row" style="margin-top:.8rem">
       <button class="primary sm" onclick="saveModels()">Save models</button>
       <span id="models-note" class="muted"></span>
@@ -532,6 +515,29 @@ button.more{padding:.2rem .55rem;font-size:1rem;line-height:1;letter-spacing:.08
       <div class="sub">Where a <code>provider:model</code> stage runs. The keys live in Secrets Manager; only whether each is set is shown here.</div></div></div>
     <table><thead><tr><th>Provider</th><th>Status</th><th>Setting</th><th></th></tr></thead>
     <tbody id="providers"></tbody></table>
+  </div>
+  <div class="card" style="margin-top:1rem">
+    <div class="card-head"><div><h2>Web search</h2>
+      <div class="sub">A search API in place of opening search engines in the browser. Applies to runs started from now on, on <code>provider:model</code> stages.</div></div></div>
+    <div class="row" style="gap:.8rem;padding:.2rem 0 .4rem">
+      <label class="row"><input id="ws-on" type="checkbox" style="width:auto" onchange="saveWebSearch()"> Use the search API</label>
+      <select id="ws-provider" style="width:auto" onchange="saveWebSearch(true)"></select>
+      <span id="ws-key" class="badge"></span>
+      <span id="ws-setting" class="mono muted"></span>
+      <label class="row" title="What a workspace is charged, whichever provider answers">Charge $ <input id="ws-charge" type="number" min="0" max="1000" step="0.5" style="width:6rem" onchange="saveWebSearch(false,true)"> per 1,000 searches</label>
+      <span id="ws-note" class="muted"></span>
+    </div>
+  </div>
+  <div class="card" style="margin-top:1rem">
+    <div class="card-head"><div><h2>Jev layer</h2>
+      <div class="sub">For workspaces with the Jev layer module (Users → Modules). Applies to runs started from now on.</div></div></div>
+    <div class="row" style="gap:.8rem;padding:.2rem 0 .4rem">
+      <span id="jev-key" class="badge"></span>
+      <span id="jev-setting" class="mono muted"></span>
+      <label class="row" title="What a workspace is charged for what Jev reads. Empty = what it costs us">Charge $ <input id="jev-charge" type="number" min="0" max="100" step="0.001" style="width:7rem" onchange="saveJev()"> per million tokens</label>
+      <span id="jev-cost" class="muted"></span>
+      <span id="jev-note" class="muted"></span>
+    </div>
   </div>
 </section>
 
@@ -584,9 +590,37 @@ button.more{padding:.2rem .55rem;font-size:1rem;line-height:1;letter-spacing:.08
   <div class="page-head"><div><h1>Logs</h1><div class="sub">Recent executions across every workspace.</div></div></div>
   <div class="card">
     <div class="card-head">
+      <div><h2>Search plans</h2></div>
+      <div class="row" style="gap:.5rem"><input id="plans-q" placeholder="Plan #, account #, plan name or email" style="width:22rem;max-width:60vw" onkeydown="if(event.key==='Enter')loadPlans()">
+      <button class="sm" onclick="loadPlans()">Search</button></div>
+    </div>
+    <div style="overflow:auto;max-height:24rem"><table><thead><tr><th>Plan</th><th>Workspace</th><th>Must-haves</th><th>Last run</th><th>Kept</th><th>Not kept</th><th></th></tr></thead>
+    <tbody id="plans-rows"></tbody></table></div>
+  </div>
+  <div class="card">
+    <div class="card-head">
       <div><h2>Recent executions</h2><div class="sub">The last 25, newest first. Click a run to read everything it printed.</div></div>
     </div>
     <div id="executions" class="card pad0 hw-grid ag-theme-quartz" style="height:640px"></div>
+  </div>
+</section>
+<section class="page hide" data-page="debug">
+  <div class="page-head"><div><h1>Plan debugger</h1></div></div>
+  <div class="card">
+    <div class="card-head">
+      <input id="dbg-q" placeholder="Run #, plan #, plan name or email" style="max-width:26rem" onkeydown="if(event.key==='Enter')loadDebugRuns()">
+      <button class="sm" onclick="loadDebugRuns()">Search</button>
+    </div>
+    <div style="overflow:auto;max-height:22rem"><table><thead><tr><th>Run</th><th>Plan</th><th>Workspace</th><th>Status</th><th>Started</th><th>Kept</th><th>Not kept</th><th>API searches</th><th>Tokens</th></tr></thead>
+    <tbody id="dbg-runs"></tbody></table></div>
+  </div>
+  <div class="card hide" id="dbg-card">
+    <div class="card-head">
+      <div><h2 id="dbg-title"></h2><div class="sub" id="dbg-sub"></div></div>
+      <div class="row" style="gap:.5rem"><button class="sm danger" id="dbg-stop" onclick="dbgStop()" hidden>Stop run</button><button class="sm" id="dbg-run" onclick="dbgRun()" hidden>Run plan</button><button class="sm" onclick="copyDebug()">Copy</button><button class="sm primary" onclick="exportDebug()">Export</button></div>
+    </div>
+    <div class="row" id="dbg-stats" style="gap:.7rem;flex-wrap:wrap"></div>
+    <div id="dbg-body"></div>
   </div>
 </section>
 </main>
@@ -637,6 +671,21 @@ sys incus token</pre></div>
   </div>
 </dialog>
 
+<dialog id="plandlg" style="max-width:min(760px,94vw);width:100%">
+  <div class="card" style="border:none">
+    <div class="card-head">
+      <div><h2 id="plan-title"></h2><div class="sub" id="plan-sub"></div></div>
+      <div class="row" style="gap:.5rem">
+        <button class="sm danger" id="plan-stop" onclick="planStop()" hidden>Stop run</button>
+        <button class="sm primary" id="plan-run" onclick="planRun()" hidden>Run plan</button>
+        <button class="sm" id="plan-debug" onclick="document.getElementById('plandlg').close();location.hash='#/debug/'+_plan.last_run" hidden>Debugger</button>
+        <button class="sm" onclick="document.getElementById('plandlg').close()">Close</button>
+      </div>
+    </div>
+    <div id="plan-body" class="dbg"></div>
+  </div>
+</dialog>
+
 <dialog id="logdlg" style="max-width:min(1100px,94vw);width:100%">
   <div class="card" style="border:none">
     <div class="card-head">
@@ -646,11 +695,28 @@ sys incus token</pre></div>
         <button class="sm" onclick="copyLog(false)" id="log-copy-all">Copy whole log</button>
         <button class="sm" onclick="copyLog(true)" id="log-copy-shown" hidden>Copy shown</button>
         <button class="sm" onclick="downloadLog()">Download</button>
+        <button class="sm danger" id="log-stop" onclick="stopRun()" hidden>Stop</button>
+        <button class="sm" onclick="document.getElementById('logdlg').close();location.hash='#/debug/'+_logRun">Debugger</button>
         <span id="log-copied" class="muted" style="font-size:.85rem"></span>
         <button class="sm" onclick="document.getElementById('logdlg').close()">Close</button>
       </div>
     </div>
     <pre id="log-body" class="mono" style="max-height:62vh;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:.8rem;line-height:1.5;margin:0"></pre>
+  </div>
+</dialog>
+
+<dialog id="acctmodelsdlg" style="max-width:min(900px,96vw)">
+  <div class="card">
+    <h2 id="am-title">Models</h2>
+    <table><thead><tr><th style="width:8rem">Stage</th><th>Model</th></tr></thead><tbody id="am-rows"></tbody></table>
+    <h3 style="margin:1.2rem 0 .4rem">By kind of plan</h3>
+    <div style="overflow-x:auto"><table style="min-width:640px"><thead><tr><th style="width:10rem">Kind of plan</th><th>Draft</th><th>Search</th><th>Lookup</th><th>Planner</th></tr></thead>
+    <tbody id="am-typed"></tbody></table></div>
+    <div class="row" style="margin-top:1rem;justify-content:space-between">
+      <span class="muted" id="am-note"></span>
+      <span class="row"><button onclick="document.getElementById('acctmodelsdlg').close()">Cancel</button>
+      <button class="primary" onclick="saveAcctModels()">Save</button></span>
+    </div>
   </div>
 </dialog>
 
@@ -813,7 +879,7 @@ async function claim(){hideNotice('fr-err');
   }catch(e){showNotice('fr-err',e.status===401?{title:'That setup key is not right.',text:'Copy it from the box the admin printed when it started; a restart mints a new one.'}:explain(e,'Could not create the operator.'))}}
 
 // ---- pages: one per rail tile, picked by the hash so a reload stays put ----
-const PAGES=['home','users','support','models','routing','schedule','logs'];
+const PAGES=['home','users','support','alerts','models','routing','schedule','logs','debug'];
 function currentPage(){const p=(location.hash||'').replace(/^#\/?/,'').split('/')[0];return PAGES.includes(p)?p:'home'}
 let lastLog=[];
 function showPage(name){
@@ -824,7 +890,10 @@ function showPage(name){
   if(name==='routing'&&!routeApi&&window.agGrid){initGrid();routeApi.setGridOption('rowData',lastLog)}
   if(name==='users'&&window.agGrid){initWaitlist();loadWaitlist()}
   if(name==='schedule')loadSchedule()
-  if(name==='support')supOpenFromHash()
+  if(name==='support')loadSupport()
+  if(name==='alerts')loadAlerts()
+  if(name==='debug')openDebugPage()
+  if(name==='logs')loadPlans()
   $('app').parentElement.scrollTop=0;
 }
 window.addEventListener('hashchange',()=>{if(!$('app').classList.contains('hide'))showPage(currentPage())});
@@ -878,7 +947,7 @@ function paintServices(sv){
   }).join('')||'<tr><td colspan="4" class="muted">No services listed.</td></tr>';
 }
 
-async function refresh(){supTick();try{
+async function refresh(){try{
   const [o,sv]=await Promise.all([
     api('GET','/admin/api/overview'),
     api('GET','/admin/api/services'),
@@ -992,6 +1061,232 @@ async function refresh(){supTick();try{
   }]:[]);
 }catch(e){console.warn(e)}}
 
+// ---- plan debugger ---------------------------------------------------------
+// One run, everything about how it went: the plan as configured, a reading of
+// the log (calls, searches, pages, who was kept and who was not), the same
+// measures for the plan's other runs, and the log. Export saves the same
+// document the page is drawn from.
+let _dbg=null;
+function dbgNum(v){return v==null?'':Number(v||0).toLocaleString()}
+function dbgWhen(iso){return iso?new Date(iso).toLocaleString():''}
+function dbgTook(a,b){if(!a)return '';const s=Math.max(0,Math.round(((b?new Date(b):new Date())-new Date(a))/1000));
+  return s<60?s+'s':s<3600?Math.floor(s/60)+'m '+String(s%60).padStart(2,'0')+'s':Math.floor(s/3600)+'h '+String(Math.floor(s%3600/60)).padStart(2,'0')+'m'}
+function openDebugPage(){
+  // "#/debug/123" opens that run, so a link to a run can be passed around.
+  const id=(location.hash.split('/')[2]||'').replace(/\D+/g,'');
+  loadDebugRuns();
+  if(id&&(!_dbg||String(_dbg.run.execution_id)!==id))openDebug(Number(id));
+}
+async function loadDebugRuns(){
+  try{
+    const r=await api('GET','/admin/api/debug/runs?q='+encodeURIComponent($('dbg-q').value.trim()));
+    const on=_dbg?_dbg.run.execution_id:0;
+    $('dbg-runs').innerHTML=(r.runs||[]).map(x=>`<tr class="${x.execution_id===on?'on':''}" onclick="openDebug(${Number(x.execution_id)})">
+      <td>#${Number(x.execution_id)}</td><td>${esc(x.source)} <span class="muted">#${Number(x.plan_id)}</span></td><td>${esc(x.email)}</td>
+      <td><span class="badge ${x.status==='succeeded'?'ok':x.status==='failed'?'bad':x.status==='running'?'info':''}">${esc(x.status)}</span></td>
+      <td>${esc(dbgWhen(x.started_at))}</td><td>${dbgNum(x.new_prospects)}</td><td>${dbgNum(x.not_kept)}</td><td>${dbgNum(x.web_searches)}</td><td>${dbgNum(x.tokens)}</td></tr>`).join('')
+      ||'<tr><td colspan="9" class="muted">No runs</td></tr>';
+  }catch(e){$('dbg-runs').innerHTML=`<tr><td colspan="9" class="muted">${esc(e.message||e)}</td></tr>`}
+}
+// The plan's must-haves, as the workspace's own Edit tab offers them: an
+// operator loosening a plan that keeps nobody. Saved for the plan's next run.
+const MUST_LABELS={work_email:'Work email',personal_email:'Personal email',shared_email:'Shared inbox',phone:'Phone number',linkedin:'LinkedIn profile',work_address:'Business address',home_address:'Home address'};
+function dbgMustHaves(m,save='dbgSaveMust(this)'){
+  const on=m.ticked||[];
+  return `<div class="row" style="gap:.4rem 1.1rem;flex-wrap:wrap;margin-top:.5rem">${
+    (m.collects||[]).map(f=>`<label style="font-weight:400"><input type="checkbox" class="dbg-must" value="${esc(f)}"${on.includes(f)?' checked':''}> ${esc(MUST_LABELS[f]||f)}</label>`).join('')}
+    <select id="dbg-must-mode" style="width:auto"><option value="all"${m.any_of?'':' selected'}>All of these</option><option value="any"${m.any_of?' selected':''}>Any of these</option></select>
+    <button class="sm primary" onclick="${save}">Save</button><span id="dbg-must-said" class="muted" style="font-size:.85rem"></span></div>`}
+// The editor is on screen once at a time (the debugger or the plan dialog),
+// so it is read from whichever holds the button.
+async function saveMust(btn,planId){
+  const box=btn.closest('.row');
+  const ticked=[...box.querySelectorAll('.dbg-must:checked')].map(x=>x.value);
+  const require=(box.querySelector('#dbg-must-mode').value==='any'?['any']:[]).concat(ticked);
+  btn.disabled=true;
+  try{await api('PUT',`/admin/api/plans/${planId}/require`,{require});return true}
+  catch(e){btn.disabled=false;alert(e.message||e);return false}
+}
+async function dbgSaveMust(btn){
+  if(!await saveMust(btn,_dbg.run.plan_id))return;
+  await openDebug(_dbg.run.execution_id);
+  const said=document.querySelector('#dbg-body #dbg-must-said');if(said)said.textContent='Saved';
+}
+
+// ---- a workspace's plans, run for them --------------------------------------
+// Every plan there is, whose it is and how its last run went; a row opens the
+// plan to loosen its must-haves, start it for the workspace or stop its run.
+let _plan=null;
+const planGoing=p=>p.last_status==='running'||p.last_status==='queued';
+async function loadPlans(q){
+  if(q!=null)$('plans-q').value=q;
+  try{
+    const r=await api('GET','/admin/api/plans?q='+encodeURIComponent($('plans-q').value.trim()));
+    $('plans-rows').innerHTML=(r.plans||[]).map(p=>`<tr class="pick" onclick="openPlan(${Number(p.plan_id)})">
+      <td>${esc(p.source)} <span class="muted">#${Number(p.plan_id)}</span></td><td>${esc(p.email)}</td>
+      <td>${esc((p.require_contact||'').replace(/,/g,', '))}</td>
+      <td>${p.last_run?`<span class="badge ${p.last_status==='succeeded'?'ok':p.last_status==='failed'?'bad':planGoing(p)?'info':''}">${esc(p.last_status)}</span> <span class="muted">${esc(dbgWhen(p.last_started))}</span>`:'<span class="muted">never run</span>'}</td>
+      <td>${p.last_run?dbgNum(p.last_found):''}</td><td>${p.last_run?dbgNum(p.last_not_kept):''}</td>
+      <td style="text-align:right"><button class="sm${planGoing(p)?' danger':''}" onclick="event.stopPropagation();openPlan(${Number(p.plan_id)})">${planGoing(p)?'Stop…':'Run…'}</button></td></tr>`).join('')
+      ||'<tr><td colspan="7" class="muted">No plans</td></tr>';
+  }catch(e){$('plans-rows').innerHTML=`<tr><td colspan="7" class="muted">${esc(e.message||e)}</td></tr>`}
+}
+async function openPlan(id){
+  try{_plan=await api('GET','/admin/api/plans/'+id)}catch(e){alert(e.message||e);return}
+  const p=_plan,going=planGoing(p);
+  $('plan-title').textContent=p.source;
+  $('plan-sub').textContent=`${p.email} · account #${p.account_id} · plan #${p.plan_id} · ${p.kind}${p.target_prospects?' · target '+p.target_prospects:''}`;
+  $('plan-stop').hidden=!going;$('plan-stop').disabled=false;$('plan-stop').textContent='Stop run';
+  $('plan-run').hidden=going||!p.ready;$('plan-run').disabled=false;
+  $('plan-debug').hidden=!p.last_run;
+  const m=p.must_haves||{};
+  $('plan-body').innerHTML=dbgKv([['Brief',p.brief],
+    ['Last run',p.last_run?`#${p.last_run} · ${p.last_status} · ${dbgWhen(p.last_started)} · ${dbgNum(p.last_found)} kept, ${dbgNum(p.last_not_kept)} not kept`:'Never run'],
+    ['Status',p.ready?'':'Not ready to run ('+p.draft_status+')']])
+    +((m.collects||[]).length?`<h3 style="margin:1rem 0 0">Must-haves</h3>${dbgMustHaves(m,'planSaveMust(this)')}`:'')
+    +planSettings(p.settings||{});
+  if(!$('plandlg').open)$('plandlg').showModal();
+}
+// The plan's own settings, changed for the workspace: saved for its next run.
+function planSettings(s){
+  const opt=v=>`<option value="${v}"${s.effort===v?' selected':''}>${v[0].toUpperCase()+v.slice(1)}</option>`;
+  return `<h3 style="margin:1.1rem 0 .4rem">Settings</h3>
+    <div class="row" style="gap:.6rem 1rem;flex-wrap:wrap;align-items:end">
+      <div><label for="ps-target">Target results</label><input id="ps-target" type="number" min="0" max="500" value="${Number(s.target)||0}" style="width:7rem"></div>
+      <div><label for="ps-effort">Effort</label><select id="ps-effort" style="width:auto" onchange="$('ps-iter').value=''">${['quick','normal','thorough','exhaustive'].map(opt).join('')}</select></div>
+      <div><label for="ps-iter">Rounds</label><input id="ps-iter" type="number" min="1" max="20" value="${Number(s.iterations)||1}" style="width:6rem"></div>
+      <label style="font-weight:400"><input type="checkbox" id="ps-sched"${s.schedule_enabled?' checked':''}> Schedule on</label>
+    </div>
+    <label for="ps-scrape" style="margin-top:.7rem">Search prompt</label><textarea id="ps-scrape" class="mono" rows="9" style="width:100%;font-size:.8rem">${esc(s.scrape_prompt)}</textarea>
+    <label for="ps-enrich" style="margin-top:.6rem">Lookup prompt</label><textarea id="ps-enrich" class="mono" rows="9" style="width:100%;font-size:.8rem">${esc(s.enrich_prompt)}</textarea>
+    <div class="row" style="margin-top:.7rem;gap:.6rem"><button class="sm primary" onclick="planSaveSettings(this)">Save settings</button><span id="ps-said" class="muted" style="font-size:.85rem"></span></div>`}
+async function planSaveSettings(btn){
+  const iter=$('ps-iter').value.trim();
+  const body={target:Number($('ps-target').value)||0,effort:$('ps-effort').value,schedule_enabled:$('ps-sched').checked,
+    scrape_prompt:$('ps-scrape').value,enrich_prompt:$('ps-enrich').value};
+  // Left empty after the effort changed: the effort's own rounds.
+  if(iter)body.iterations=Number(iter);
+  btn.disabled=true;
+  try{
+    const r=await api('PUT','/admin/api/plans/'+_plan.plan_id,body);
+    await openPlan(_plan.plan_id);
+    $('ps-said').textContent=r.changed.length?'Saved: '+r.changed.join(', '):'Nothing changed';
+  }catch(e){btn.disabled=false;alert(e.message||e)}
+}
+async function planSaveMust(btn){
+  if(!await saveMust(btn,_plan.plan_id))return;
+  await openPlan(_plan.plan_id);loadPlans();
+  const said=document.querySelector('#plan-body #dbg-must-said');if(said)said.textContent='Saved';
+}
+async function planRun(){
+  if(!confirm(`Start "${_plan.source}" for ${_plan.email}? The run is billed to them like any other.`))return;
+  const b=$('plan-run');b.disabled=true;
+  try{await api('POST',`/admin/api/plans/${_plan.plan_id}/run`);await openPlan(_plan.plan_id);loadPlans();refresh()}
+  catch(e){b.disabled=false;alert(e.message||e)}
+}
+async function planStop(){
+  if(!confirm('Stop this run? It ends as succeeded and keeps what it has found.'))return;
+  const b=$('plan-stop');b.disabled=true;
+  try{await api('POST',`/admin/api/executions/${_plan.last_run}/stop`);b.textContent='Stopping…';setTimeout(()=>{loadPlans();refresh()},1500)}
+  catch(e){b.disabled=false;alert(e.message||e)}
+}
+// Stop this run for its workspace (it ends as succeeded with what it found),
+// or start the plan for them.
+async function dbgStop(){
+  if(!confirm('Stop this run? It ends as succeeded and keeps what it has found.'))return;
+  const b=$('dbg-stop');b.disabled=true;
+  try{await api('POST',`/admin/api/executions/${_dbg.run.execution_id}/stop`);b.textContent='Stopping…'}
+  catch(e){b.disabled=false;alert(e.message||e)}
+}
+async function dbgRun(){
+  if(!confirm('Start this plan for its workspace? The run is billed to them like any other.'))return;
+  const b=$('dbg-run');b.disabled=true;
+  try{const r=await api('POST',`/admin/api/plans/${_dbg.run.plan_id}/run`);await loadDebugRuns();await openDebug(r.execution_id)}
+  catch(e){b.disabled=false;alert(e.message||e)}
+}
+
+function dbgSection(title,count,html,open){
+  return `<details${open?' open':''}><summary>${esc(title)}${count==null?'':`<span class="muted">${esc(count)}</span>`}</summary>${html}</details>`}
+function dbgTable(heads,rows){
+  if(!rows.length)return '<div class="muted" style="margin-top:.5rem">None</div>';
+  return `<div style="overflow:auto;max-height:26rem"><table><thead><tr>${heads.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${
+    rows.map(r=>`<tr>${r.map(c=>`<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`}
+function dbgKv(pairs){return `<div class="kv">${pairs.filter(p=>p[1]!==''&&p[1]!=null).map(p=>`<b>${esc(p[0])}</b><span>${esc(p[1])}</span>`).join('')}</div>`}
+async function openDebug(id){
+  $('dbg-card').classList.remove('hide');
+  $('dbg-title').textContent='Run #'+id;$('dbg-sub').textContent='';$('dbg-stats').innerHTML='';$('dbg-body').innerHTML='<div class="muted">Loading…</div>';
+  try{_dbg=await api('GET','/admin/api/debug/run/'+id)}catch(e){_dbg=null;$('dbg-body').innerHTML=`<div class="muted">${esc(e.message||e)}</div>`;return}
+  if(location.hash!=='#/debug/'+id)history.replaceState(null,'','#/debug/'+id);
+  document.querySelectorAll('#dbg-runs tr').forEach(tr=>tr.classList.toggle('on',tr.firstElementChild&&tr.firstElementChild.textContent==='#'+id));
+  renderDebug();
+}
+function renderDebug(){
+  const b=_dbg,r=b.run,p=b.plan||{},d=b.digest||{},c=d.counts||{},s=b.settings||{},m=b.must_haves||{};
+  $('dbg-title').textContent=`Run #${r.execution_id} · ${p.Source||''}`;
+  $('dbg-sub').textContent=`${(b.workspace||{}).email||''} · plan #${r.plan_id} · ${r.status}${r.skipped_reason?' ('+r.skipped_reason+')':''} · ${r.trigger} · ${dbgWhen(r.started_at)} · ${dbgTook(r.started_at,r.finished_at)}`;
+  const going=r.status==='running'||r.status==='queued';
+  $('dbg-stop').hidden=!going;$('dbg-stop').disabled=false;$('dbg-stop').textContent='Stop run';
+  $('dbg-run').hidden=going;$('dbg-run').disabled=false;
+  const tokens=Number(r.input_tokens||0)+Number(r.output_tokens||0);
+  const stat=(n,l)=>`<div class="stat"><div class="n">${esc(n)}</div><div class="l">${esc(l)}</div></div>`;
+  $('dbg-stats').innerHTML=[
+    stat(dbgNum(r.new_prospects),'kept'),stat(dbgNum(r.not_kept),'not kept'),stat(dbgNum(c.lookups),'lookups'),
+    stat(dbgNum(c.searches),'searches'),stat(dbgNum(c.pages_opened),'pages opened'),stat(dbgNum(c.agent_calls),'agent calls'),
+    stat(dbgNum(tokens),'tokens billed'),stat(r.new_prospects>0?dbgNum(Math.round(tokens/r.new_prospects)):'—','tokens per kept'),
+    stat('$'+(Number(r.cost_usd_micros||0)/1e6).toFixed(2),'our cost'),stat(dbgNum(c.problems),'problems'),
+  ].join('');
+  const args=r.args_json||{};
+  const kept=(b.kept.people||[]).map(x=>[x.name,x.company,x.email,x.email_status,x.phone,x.source_key])
+    .concat((b.kept.rows||[]).map(x=>[x.title,x.url,'','','',x.source_key]));
+  const reasons=Object.entries(d.not_kept_reasons||{}).sort((a,z)=>z[1]-a[1]);
+  const tools=Object.entries(d.tools||{}).sort((a,z)=>z[1]-a[1]);
+  const runs=b.plan_runs||[];
+  const runsTable=runs.length?`<div style="overflow:auto;max-height:26rem"><table><thead><tr>${['Run','Status','Started','Took','Kept','Not kept','Lookups','Searches','Pages','Agent calls','Tokens','Per kept','Problems','Model'].map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${
+    runs.map(x=>`<tr class="pick${x.execution_id===r.execution_id?' on':''}" onclick="openDebug(${Number(x.execution_id)})">${[
+      '#'+x.execution_id,x.status+(x.skipped_reason?' ('+x.skipped_reason+')':''),dbgWhen(x.started_at),dbgTook(x.started_at,x.finished_at),
+      dbgNum(x.new_prospects),dbgNum(x.not_kept),dbgNum(x.lookups),dbgNum(x.searches),dbgNum(x.pages_opened),dbgNum(x.agent_calls),
+      dbgNum(x.tokens),x.new_prospects>0?dbgNum(Math.round(x.tokens/x.new_prospects)):'—',dbgNum(x.problems),x.model_scrape,
+    ].map(v=>`<td>${esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:'';
+  $('dbg-body').className='dbg';
+  $('dbg-body').innerHTML=[
+    dbgSection('This plan’s runs',runs.length,runsTable,true),
+    (m.collects||[]).length?dbgSection('Must-haves',null,dbgMustHaves(m),true):'',
+    dbgSection('Plan',null,dbgKv([
+      ['Brief',p.Description],['Kind',p.Kind],['Audience',p.PlanType],['Effort',p.Effort],['Target',args.target??p.TargetProspects],
+      ['Iterations',args.iterations??p.Iterations],['Must-haves',m.stored],['Any of',m.any_of?'yes':''],
+      ['Personal email only',m.personal_email_only?'yes':''],['One result per person',m.one_result_per_person?'yes':''],
+      ['Sites',p.Sites],['Allowed hosts',p.AllowHosts],['Key',p.SourceKeyTmpl],['Seed variables',p.SeedVarsJSON],
+      ['Model used (search)',r.model_scrape],['Stage models',JSON.stringify(s.stage_models||{})],
+      ['Web search API',s.web_search_switch?(s.web_search_key_set?'on':'on, no key')+(s.web_search_provider?' ('+s.web_search_provider+')':''):'off'],
+      ['Rate','$'+s.sell_usd_per_mtoken+' per million tokens'],['Plan holds',dbgNum((b.plan_totals||{}).results_held)+' results'],
+      ['Waiting for next run',dbgNum((b.plan_totals||{}).candidates_waiting)+' candidates'],
+    ]),true),
+    dbgSection('Search prompt',null,`<pre>${esc(p.ScrapePrompt||'')}</pre>`),
+    dbgSection('Lookup prompt',null,`<pre>${esc(p.EnrichPrompt||'')}</pre>`),
+    p.PlannerPrompt?dbgSection('Planner prompt',null,`<pre>${esc(p.PlannerPrompt)}</pre>`):'',
+    p.FieldsSchemaJson?dbgSection('Columns',null,`<pre>${esc(p.FieldsSchemaJson)}</pre>`):'',
+    dbgSection('Tokens by stage',null,`<pre>${esc((d.tokens_by_stage||[]).join('\n')||'Not reported')}</pre>`,true),
+    dbgSection('Agent calls',c.agent_calls,dbgTable(['#','Stage','Tool calls','Searches','Pages','Tokens'],(d.agent_calls||[]).map((x,i)=>[i+1,x.stage,x.tool_calls,x.searches,x.pages,x.tokens]))),
+    dbgSection('Tools used',c.tool_calls,dbgTable(['Tool','Calls'],tools)),
+    dbgSection('Searches',c.searches,dbgTable(['At','Stage','Through','Words'],(d.searches||[]).map(x=>[x.at,x.stage,x.through,x.words]))),
+    dbgSection('Pages opened',c.pages_opened,dbgTable(['At','Stage','Page'],(d.pages||[]).map(x=>[x.at,x.stage,x.url]))),
+    dbgSection('Kept',kept.length,dbgTable(['Name','Company / link','Email','Email status','Phone','Key'],kept)),
+    dbgSection('Not kept',c.not_kept,dbgTable(['Reason','Count'],reasons)+dbgTable(['Who','Why'],(d.not_kept||[]).map(x=>[x.who,x.why]))),
+    dbgSection('Problems',c.problems,`<pre>${esc((d.problems||[]).join('\n')||'None')}</pre>`,(c.problems||0)>0),
+    dbgSection('Log',(b.log||[]).length,`<pre>${esc((b.log||[]).map(l=>l.line).join('\n'))}</pre>`),
+  ].join('');
+}
+function debugText(){return JSON.stringify(_dbg,null,1)}
+function exportDebug(){
+  if(!_dbg)return;
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([debugText()],{type:'application/json'}));
+  a.download=`huntwell-run-${_dbg.run.execution_id}-debug.json`;
+  document.body.appendChild(a);a.click();document.body.removeChild(a);
+  setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+}
+async function copyDebug(){if(_dbg){try{await navigator.clipboard.writeText(debugText())}catch(e){console.warn(e)}}}
+
 // ---- one run's log -------------------------------------------------------
 // The operator's view: everything the run printed, stderr included. A
 // customer's run page hides the raw lines behind a friendly feed, which is
@@ -1002,6 +1297,19 @@ let _log=[];
 // something went wrong is what counts.
 const LOG_BAD=/^\s*(!|✖)|\berror\b|\bfailed\b|panicked|refused|\bcould not\b|\bunavailable\b|exhausted/i;
 
+// Stop a run for its workspace: it finishes by itself as succeeded and keeps
+// what it found, so nothing on the customer's side reads as a failure.
+let _logRun=0;
+async function stopRun(){
+  const b=$('log-stop');
+  if(!confirm('Stop this run? It ends as succeeded and keeps what it has found.'))return;
+  b.disabled=true;
+  try{
+    await api('POST',`/admin/api/executions/${_logRun}/stop`);
+    b.textContent='Stopping…';
+  }catch(e){b.disabled=false;alert(e.message||e)}
+}
+
 async function openLog(id){
   const dlg=$('logdlg');
   $('log-title').textContent='Execution #'+id;
@@ -1009,6 +1317,9 @@ async function openLog(id){
   $('log-sub').textContent=r?`${r.source} · account ${r.account_id} · ${r.status}`:'';
   $('log-body').textContent='Loading…';
   _log=[];
+  _logRun=id;
+  $('log-stop').hidden=!(r&&(r.status==='running'||r.status==='queued'));
+  $('log-stop').disabled=false;$('log-stop').textContent='Stop';
   dlg.showModal();
   try{
     const res=await api('GET',`/admin/api/executions/${id}/log`);
@@ -1229,13 +1540,16 @@ async function loadFeatures(){
         <input type="checkbox" data-module-acct="${esc(a.account_id)}" data-module="${esc(m.id)}" style="width:auto"
           onchange="saveModules(${Number(a.account_id)})" ${(a.modules||[]).includes(m.id)?'checked':''}> ${esc(m.name)}</label>`).join(' ')}</td>
       <td style="white-space:nowrap"><span class="muted" style="font-size:.78rem">2FA</span> ${a.mfa_enabled?`<span class="badge ok">on</span> <button class="sm" onclick="resetMfa(${a.account_id})" title="For someone who lost their device">Reset</button>`:'<span class="muted">off</span>'}
-        <br><button class="sm" style="margin-top:.3rem" onclick="sendPasswordReset(${Number(a.account_id)})" title="Email them a code to choose a new password">Send password reset</button></td>
+        <br><button class="sm" style="margin-top:.3rem" onclick="sendPasswordReset(${Number(a.account_id)})" title="Email them a code to choose a new password">Send password reset</button>
+        <br><button class="sm" style="margin-top:.3rem" onclick="location.hash='#/logs';loadPlans(${esc(JSON.stringify(a.email))})">Plans</button>
+        <button class="sm" style="margin-top:.3rem" onclick="openAcctModels(${Number(a.account_id)})" title="Models for this account alone">Models${Number(a.own_models)>0?` · ${Number(a.own_models)}`:''}</button></td>
       <td>${rate}</td>
       <td style="white-space:nowrap"><b>${fmtUsd(a.credits_usd)}</b>
         <button class="sm" onclick="openCredit(${Number(a.account_id)})" style="margin-left:.35rem">Add</button>
         ${Number(a.granted_usd)>0?`<br><span class="muted" style="font-size:.78rem">${fmtUsd(a.granted_usd)} added free</span>`:''}</td>
       <td class="row"><button class="sm" onclick="saveAccount(${a.account_id})">Save</button>
-      <button class="sm" onclick="resetAccount(${a.account_id})" title="Follow the installation default again">Reset</button></td></tr>`}).join('')
+      <button class="sm" onclick="resetAccount(${a.account_id})" title="Follow the installation default again">Reset</button>
+      <button class="sm danger" onclick="openDeleteAccount(${Number(a.account_id)})">Delete…</button></td></tr>`}).join('')
     ||'<tr><td colspan="9" class="muted">No accounts yet.</td></tr>';
   ACCOUNTS=Object.fromEntries(as.map(a=>[Number(a.account_id),a]));
 }
@@ -1257,6 +1571,9 @@ function initWaitlist(){
       tooltipValueGetter:p=>p.value?`${new Date(p.value).toLocaleString()} by ${p.data.invited_by}`
         +(p.data.invite_expires_at?` · link expires ${new Date(p.data.invite_expires_at).toLocaleString()}`:''):''},
     {field:'joined_at',headerName:'Joined',width:120,valueFormatter:p=>since(p.value)},
+    {field:'signup_credit_usd',headerName:'Sign-up credit',width:150,
+      cellRenderer:p=>!p.value?'<span class="muted">—</span>':`$${Number(p.value).toFixed(2)} <span class="badge ${p.data.signup_credit_applied_at?'ok':'warn'}">${p.data.signup_credit_applied_at?'added':'on sign-up'}</span>`,
+      tooltipValueGetter:p=>!p.value?'':p.data.signup_credit_applied_at?'Added '+new Date(p.data.signup_credit_applied_at).toLocaleString():'Added a minute after their account is verified'},
     {headerName:'',width:170,sortable:false,resizable:false,cellStyle:{display:'flex',justifyContent:'flex-end',alignItems:'center'},cellRenderer:p=>{
       const d=p.data,id=Number(d.waitlist_id);
       const acct=d.status==='joined'?`<span class="muted">account #${esc(d.account_id)}</span>`:'';
@@ -1286,11 +1603,11 @@ function invitedNote(r){
     <button class="sm" onclick="navigator.clipboard.writeText(this.previousElementSibling.value).then(()=>this.textContent='Copied')">Copy link</button></div>
     <div class="muted" style="font-size:.78rem;margin-top:.3rem">Works once, for that address only. Sending again replaces it.</div>`}
 async function inviteSomeone(){
-  const email=$('wl-email').value.trim(),name=$('wl-name').value.trim();
+  const email=$('wl-email').value.trim(),name=$('wl-name').value.trim(),credit_usd=Number($('wl-credit').value)||0;
   if(!email){$('wl-email').focus();return}
   $('wl-btn').disabled=true;
-  try{const r=await api('POST','/admin/api/waitlist/invite',{email,name});
-    $('wl-email').value='';$('wl-name').value='';showWlNote(invitedNote(r));loadWaitlist()}
+  try{const r=await api('POST','/admin/api/waitlist/invite',{email,name,credit_usd});
+    $('wl-email').value='';$('wl-name').value='';$('wl-credit').value='';showWlNote(invitedNote(r));loadWaitlist()}
   catch(e){showWlNote(errText(e),true)}
   finally{$('wl-btn').disabled=false}}
 async function approveWaitlist(id,resend){
@@ -1331,6 +1648,8 @@ function wlMenu(btn,id){
   item(d.status==='invited'?'Resend invitation':d.status==='declined'?'Invite anyway':'Approve',
     ()=>approveWaitlist(id,d.status==='invited'),
     {disabled:joined,title:joined?'Already has an account':d.status==='invited'?'A new link; the old one stops working':''});
+  item(d.signup_credit_usd?'Change sign-up credit…':'Credit on sign-up…',()=>setSignupCredit(id),
+    {disabled:!!d.signup_credit_applied_at,title:d.signup_credit_applied_at?'Already added. Use Credits on their account to add more':'Free credit added a minute after their account is verified'});
   item('Decline',()=>declineWaitlist(id),
     {disabled:joined||d.status==='declined',title:joined?'Already has an account':d.status==='declined'?'Already declined':''});
   m.appendChild(document.createElement('hr'));
@@ -1343,24 +1662,28 @@ function wlMenu(btn,id){
   m.querySelector('button:not(:disabled)')?.focus()}
 
 // ---- delete, behind a typed confirmation ----
-let DEL_ID=null;
-function openDelete(id){const d=WL_ROWS[id];if(!d)return;DEL_ID=id;
-  const joined=d.status==='joined'&&d.account_id;
-  $('del-title').textContent=joined?'Delete this user and all their data?':'Delete this request?';
-  $('del-warn').innerHTML=joined
-    ?`This permanently deletes <b>${esc(d.email)}</b> (account #${esc(d.account_id)}) and everything in it: every plan, result, run, file,
+// One dialog for both tables: DEL is what is being deleted and where to send it.
+let DEL=null;
+function askDelete(t){DEL=t;
+  $('del-title').textContent=t.account?'Delete this user and all their data?':'Delete this request?';
+  $('del-warn').innerHTML=t.account
+    ?`This permanently deletes <b>${esc(t.email)}</b> (account #${esc(t.account)}) and everything in it: every plan, result, run, file,
       API key and outreach draft, their credit balance and billing records, and their sign-in. Teammates lose access to the workspace.
       <b>This cannot be undone.</b>`
-    :`This permanently deletes the request from <b>${esc(d.email)}</b>. They are not told, and any invitation link they have stops working.
+    :`This permanently deletes the request from <b>${esc(t.email)}</b>. They are not told, and any invitation link they have stops working.
       <b>This cannot be undone.</b>`;
-  $('del-email').textContent=d.email;$('del-confirm').value='';$('del-err').textContent='';
-  $('del-btn').disabled=true;$('del-btn').textContent=joined?'Delete user forever':'Delete forever';
+  $('del-email').textContent=t.email;$('del-confirm').value='';$('del-err').textContent='';
+  $('del-btn').disabled=true;$('del-btn').textContent=t.account?'Delete user forever':'Delete forever';
   $('deldlg').showModal();$('del-confirm').focus()}
-function delTyped(){const d=WL_ROWS[DEL_ID];
-  $('del-btn').disabled=!d||$('del-confirm').value.trim().toLowerCase()!==d.email.trim().toLowerCase()}
-async function doDelete(){const d=WL_ROWS[DEL_ID];if(!d)return;
+function openDelete(id){const d=WL_ROWS[id];if(!d)return;
+  askDelete({email:d.email,account:d.status==='joined'&&d.account_id?d.account_id:0,url:`/admin/api/waitlist/${id}`})}
+function openDeleteAccount(id){const a=ACCOUNTS[id];if(!a)return;
+  askDelete({email:a.email,account:id,url:`/admin/api/accounts/${id}`})}
+function delTyped(){
+  $('del-btn').disabled=!DEL||$('del-confirm').value.trim().toLowerCase()!==DEL.email.trim().toLowerCase()}
+async function doDelete(){const d=DEL;if(!d)return;
   $('del-btn').disabled=true;$('del-err').textContent='Deleting…';
-  try{const r=await api('DELETE',`/admin/api/waitlist/${DEL_ID}`,{confirm:$('del-confirm').value.trim()});
+  try{const r=await api('DELETE',d.url,{confirm:$('del-confirm').value.trim()});
     $('deldlg').close();
     const left=[r.files_left?`${r.files_left} stored file(s) could not be removed`:'',r.account_deleted&&!r.identity_removed?'their sign-in could not be removed from the user pool':'']
       .filter(Boolean).join('; ');
@@ -1370,6 +1693,14 @@ async function doDelete(){const d=WL_ROWS[DEL_ID];if(!d)return;
     loadWaitlist();loadFeatures()}
   catch(e){$('del-err').textContent=errText(e);delTyped()}}
 
+async function setSignupCredit(id){
+  const d=WL_ROWS[id];if(!d)return;
+  const v=prompt(`Free credit for ${d.email}, in dollars, added a minute after their account is verified (0 for none):`,d.signup_credit_usd||'');
+  if(v===null)return;
+  const usd=Number(v.replace(/[$,\s]/g,''));
+  if(!isFinite(usd)||usd<0){showWlNote('Enter an amount in dollars.',true);return}
+  try{await api('PUT',`/admin/api/waitlist/${id}/credit`,{usd});loadWaitlist()}
+  catch(e){showWlNote(esc(errText(e)),true)}}
 async function declineWaitlist(id){
   if(!confirm('Decline this request? They are not told, and any invitation link they have stops working.'))return;
   try{await api('POST',`/admin/api/waitlist/${id}/decline`);loadWaitlist()}
@@ -1486,12 +1817,17 @@ const STAGE_HELP={draft:'Writes the plan from the brief. On the critical path of
   scrape:'Reads pages and pulls rows out. Long loops over big pages — this is where the bill is.',
   enrich:'Fills a row in from its own page. One short page per row.',
   planner:'Proposes the next search when learn mode is on. Small and occasional.',
-  outreach:'Drafts cold outreach emails in the app and API, one short call each. Needs a direct provider (provider:model). Empty uses the newest Claude Sonnet, which needs the Anthropic key.'};
+  outreach:'Drafts cold outreach emails in the app and API, one short call each. Needs a direct provider (provider:model). Empty uses the newest Claude Sonnet, which needs the Anthropic key.',
+  assistant:'Huntwell for Chrome: the assistant that works on the open tab, and finding a message box the extension could not. Tool calls over page outlines. Needs a direct provider (provider:model). Empty uses the outreach model.'};
+// What a plan's stages are called in the "by kind of plan" grid.
+const TYPED_STAGE_NAME={draft:'Draft',scrape:'Search',enrich:'Lookup',planner:'Planner'};
 
 async function loadModels(){
+  window._modelPrefix='m-';
+  loadWebSearch();loadJev();
   const chosen=await api('GET','/admin/api/models');
-  let avail=[],provs=[];
-  try{const r=await api('GET','/admin/api/models/available');avail=r.models||[];provs=r.providers||[]}catch(e){}
+  let avail=[],provs=[],planTypes=[];
+  try{const r=await api('GET','/admin/api/models/available');avail=r.models||[];provs=r.providers||[];planTypes=r.plan_types||[]}catch(e){}
   window._avail=avail;
   // Which providers are set up, so a missing key is seen here rather than as a
   // failed run. Never the keys themselves — only whether each is present.
@@ -1500,24 +1836,40 @@ async function loadModels(){
     <td class="mono muted">${esc(p.setting)}</td>
     <td class="muted">${p.configured?esc(p.models)+' model(s) offered':'set this to offer its models'}</td></tr>`).join('')
     ||'<tr><td colspan="4" class="muted">No providers compiled in.</td></tr>';
-  $('models').innerHTML=Object.keys(STAGE_HELP).map(stage=>{
-    const cur=chosen[stage]||'';
-    const field=avail.length
-      ? `<input type="hidden" id="m-${stage}" value="${esc(cur)}">
-         <button type="button" class="model-pick" id="m-btn-${stage}" onclick="openModelPick('${stage}')">
-           <span class="v">${esc(modelLabel(cur,stage))}</span><span class="caret" aria-hidden></span>
-         </button>`
-      : `<input id="m-${stage}" value="${esc(cur)}" placeholder="model id, e.g. gemini-3.8-flash-medium">`;
-    return `<tr><td><b>${stage}</b></td><td>${field}</td>
-      <td class="muted" style="font-size:.82rem">${STAGE_HELP[stage]}</td></tr>`}).join('');
+  window._planTypes=planTypes;
+  $('models').innerHTML=Object.keys(STAGE_HELP).map(stage=>`<tr><td><b>${stage}</b></td><td>${modelCell('m-',stage,chosen[stage]||'')}</td>
+      <td class="muted" style="font-size:.82rem">${STAGE_HELP[stage]}</td></tr>`).join('');
+  $('models-typed').innerHTML=typedRows('m-',chosen);
   if(!avail.length)$('models-note').textContent='no provider key set and cursor-agent not reachable here — type an id';
   else $('models-note').textContent='A `provider:model` id runs in Huntwell\'s own agent loop; a bare id runs through the Cursor CLI.';
 }
 
 // Stages served by one call from the website, not a run: only a provider's own
 // models can answer them, and their default is not the Cursor CLI's.
-const DIRECT_ONLY={outreach:'Default (newest Claude Sonnet)'};
-function defaultLabel(stage){return DIRECT_ONLY[stage]||'Default (let Cursor choose)'}
+const DIRECT_ONLY={outreach:'Default (newest Claude Sonnet)',assistant:'Default (the outreach model)'};
+// The picker serves two forms: everyone's models (ids `m-<key>`) and one
+// account's (`am-<key>`). A key is a stage (`scrape`: every plan) or
+// `type.stage` (`report.scrape`: that kind of plan only).
+function slotStage(key){return key.split('.').pop()}
+function defaultLabel(key){
+  if(key.includes('.'))return 'Same as all plans';
+  if(window._modelPrefix==='am-'){const d=(window._amDefaults||{})[key];return 'Same as everyone'+(d?' ('+d+')':'')}
+  return DIRECT_ONLY[key]||'Default (let Cursor choose)'}
+// One model choice: a button that opens the picker, or a text box when no list could be read.
+function modelCell(prefix,key,cur){
+  const was=window._modelPrefix;window._modelPrefix=prefix;
+  const html=(window._avail||[]).length
+    ? `<input type="hidden" id="${prefix}${key}" value="${esc(cur)}">
+       <button type="button" class="model-pick" style="width:100%" id="${prefix}btn-${key}" onclick="openModelPick('${key}','${prefix}')">
+         <span class="v">${esc(modelLabel(cur,key))}</span><span class="caret" aria-hidden></span>
+       </button>`
+    : `<input id="${prefix}${key}" value="${esc(cur)}" placeholder="${key.includes('.')?'same as all plans':'model id'}">`;
+  window._modelPrefix=was;return html}
+// The grid's rows: a kind of plan down the side, its stages across.
+function typedRows(prefix,values){
+  return (window._planTypes||[]).map(t=>`<tr><td><b>${esc(t.name)}</b></td>`+Object.keys(TYPED_STAGE_NAME).map(st=>
+    t.stages.includes(st)?`<td>${modelCell(prefix,t.id+'.'+st,(values||{})[t.id+'.'+st]||'')}</td>`:'<td class="muted">—</td>').join('')+'</tr>').join('')}
+function slotKeys(){return Object.keys(STAGE_HELP).concat((window._planTypes||[]).flatMap(t=>t.stages.map(st=>t.id+'.'+st)))}
 function modelLabel(id,stage){
   if(!id)return defaultLabel(stage);
   const m=(window._avail||[]).find(x=>x.id===id);
@@ -1525,9 +1877,10 @@ function modelLabel(id,stage){
   const price=!m.direct?'':m.priced?` · $${m.input_per_m}/$${m.output_per_m} per M`:' · price unknown';
   return m.label+price;
 }
-function openModelPick(stage){
-  window._modelStage=stage;
-  $('model-dlg-title').textContent=stage.charAt(0).toUpperCase()+stage.slice(1)+' model';
+function openModelPick(stage,prefix){
+  window._modelStage=stage;window._modelPrefix=prefix||'m-';
+  const st=slotStage(stage),kind=stage.includes('.')?(window._planTypes||[]).find(t=>t.id===stage.split('.')[0]):null;
+  $('model-dlg-title').textContent=kind?`${kind.name}: ${(TYPED_STAGE_NAME[st]||st).toLowerCase()} model`:st.charAt(0).toUpperCase()+st.slice(1)+' model';
   $('model-q').value='';
   renderModelList();
   $('modeldlg').showModal();
@@ -1535,9 +1888,9 @@ function openModelPick(stage){
 }
 function renderModelList(){
   const q=$('model-q').value.trim().toLowerCase();
-  const cur=$('m-'+window._modelStage)?.value||'';
-  const stage=window._modelStage,direct=stage in DIRECT_ONLY;
-  const rows=[{id:'',label:defaultLabel(stage),group:'',detail:direct?'':'Cursor CLI default'}];
+  const cur=$((window._modelPrefix||'m-')+window._modelStage)?.value||'';
+  const stage=window._modelStage,direct=slotStage(stage) in DIRECT_ONLY;
+  const rows=[{id:'',label:defaultLabel(stage),group:'',detail:''}];
   (window._avail||[]).filter(m=>!direct||m.direct).forEach(m=>{
     const price=!m.direct?'':m.priced?`$${m.input_per_m}/$${m.output_per_m} per M`:'price unknown';
     rows.push({id:m.id,label:m.label,group:m.group||'',detail:price});
@@ -1553,15 +1906,70 @@ function renderModelList(){
 }
 function pickModel(id){
   const stage=window._modelStage;
-  const inp=$('m-'+stage);
+  const pre=window._modelPrefix||'m-';
+  const inp=$(pre+stage);
   if(inp)inp.value=id;
-  const btn=$('m-btn-'+stage);
+  const btn=$(pre+'btn-'+stage);
   if(btn){const v=btn.querySelector('.v');if(v)v.textContent=modelLabel(id,stage)}
   $('modeldlg').close();
 }
 
+async function loadWebSearch(){
+  try{const w=await api('GET','/admin/api/websearch');
+    $('ws-on').checked=!!w.enabled;$('ws-on').disabled=!w.configured;
+    $('ws-provider').innerHTML=(w.providers||[]).map(p=>`<option value="${esc(p.id)}">${esc(p.label)} · $${esc(String(p.usd_per_1000))} per 1,000${p.configured?'':' · no key'}</option>`).join('');
+    $('ws-provider').value=w.provider||'';$('ws-charge').value=w.charge_usd_per_1000;
+    $('ws-key').textContent=w.configured?'Configured':'No key';$('ws-key').className='badge '+(w.configured?'ok':'');
+    $('ws-setting').textContent=w.setting||''}
+  catch(e){$('ws-note').textContent=e.message}}
+async function loadJev(){
+  try{const j=await api('GET','/admin/api/jev');
+    $('jev-key').textContent=j.configured?'Configured':'No key';$('jev-key').className='badge '+(j.configured?'ok':'');
+    $('jev-setting').textContent=j.setting||'';
+    $('jev-charge').value=j.at_cost?'':j.charge_usd_per_mtoken;$('jev-charge').placeholder=j.cost_usd_per_mtoken;
+    $('jev-cost').textContent='costs us $'+j.cost_usd_per_mtoken}
+  catch(e){$('jev-note').textContent=e.message}}
+async function saveJev(){
+  const v=$('jev-charge').value;
+  try{await api('PUT','/admin/api/jev',{charge_usd_per_mtoken:v===''?null:Number(v)});
+    await loadJev();
+    $('jev-note').textContent=(v===''?'at cost':'$'+v+' per million')+' · applies to new runs';
+    setTimeout(()=>$('jev-note').textContent='',2500)}
+  catch(e){$('jev-note').textContent=e.message;setTimeout(loadJev,2500)}}
+// The switch, or (picked) the provider. A provider with no key can be chosen
+// only with the switch off, which the server holds to as well.
+async function saveWebSearch(picked,priced){
+  const on=$('ws-on').checked;
+  const price=$('ws-charge').value===''?null:Number($('ws-charge').value);
+  try{await api('PUT','/admin/api/websearch',{enabled:on,provider:$('ws-provider').value,charge_usd_per_1000:price});
+    await loadWebSearch();
+    $('ws-note').textContent=(priced?'$'+$('ws-charge').value+' per 1,000':picked?$('ws-provider').selectedOptions[0].textContent.split(' · ')[0]:(on?'on':'off'))+' · applies to new runs';
+    setTimeout(()=>$('ws-note').textContent='',2500)}
+  catch(e){if(!picked)$('ws-on').checked=!on;$('ws-note').textContent=e.message;if(picked)setTimeout(loadWebSearch,2500)}}
+
+// One account's own models: each stage follows everyone's until one is picked here.
+async function openAcctModels(id){
+  const a=ACCOUNTS[id]||{};
+  window._amAccount=id;window._modelPrefix='am-';
+  $('am-title').textContent='Models for '+(a.email||('#'+id));
+  $('am-note').textContent='';
+  let r={models:{},defaults:{}};
+  try{r=await api('GET',`/admin/api/accounts/${id}/models`)}catch(e){alert(errText(e));return}
+  window._amDefaults=r.defaults||{};
+  if(!window._avail||!window._planTypes){try{const v=await api('GET','/admin/api/models/available');window._avail=v.models||[];window._planTypes=v.plan_types||[]}catch(e){window._avail=window._avail||[];window._planTypes=window._planTypes||[]}}
+  $('am-rows').innerHTML=Object.keys(STAGE_HELP).map(stage=>
+    `<tr><td title="${esc(STAGE_HELP[stage])}"><b>${stage}</b></td><td>${modelCell('am-',stage,(r.models||{})[stage]||'')}</td></tr>`).join('');
+  $('am-typed').innerHTML=typedRows('am-',r.models);
+  $('acctmodelsdlg').showModal();
+}
+async function saveAcctModels(){
+  const models={};slotKeys().forEach(s=>{models[s]=($('am-'+s)?.value||'').trim()});
+  try{await api('PUT',`/admin/api/accounts/${window._amAccount}/models`,{models});
+    $('acctmodelsdlg').close();loadFeatures()}
+  catch(e){$('am-note').textContent=errText(e)}}
+
 async function saveModels(){
-  const models={};Object.keys(STAGE_HELP).forEach(s=>{models[s]=$('m-'+s).value.trim()});
+  const models={};slotKeys().forEach(s=>{models[s]=($('m-'+s)?.value||'').trim()});
   try{await api('PUT','/admin/api/models',{models});
     $('models-note').textContent='saved · applies to new runs';
     setTimeout(()=>$('models-note').textContent='',2500)}
@@ -1574,31 +1982,11 @@ async function saveRouting(){const strat=document.querySelector('[name=strat]:ch
   setTimeout(()=>$('routing-note').textContent='',1500)}
 
 // ---- support -------------------------------------------------------------------
-// The inbox polls with everything else (5s). The open chat re-renders its
-// messages only, never the reply box, so a half-typed answer survives.
-const SUP={filter:'open',sel:null,rows:[],count:-1,editingSlack:false};
-function supWhen(iso){const d=new Date(iso);const s=(Date.now()-d)/1000;
-  return s<86400?ago(iso):d.toLocaleDateString(undefined,{month:'short',day:'numeric'})}
-function supFilter(f){SUP.filter=f;document.querySelectorAll('#sup-filter button').forEach(b=>b.classList.toggle('on',b.dataset.f===f));loadSupport()}
-function supOpenFromHash(){const id=+((location.hash.split('/')[2])||0);SUP.sel=id||SUP.sel;loadSupport();if(SUP.sel)loadChat(true)}
-async function supTick(){
-  try{
-    const onPage=!$('app').classList.contains('hide')&&currentPage()==='support';
-    if(onPage){await loadSupport();if(SUP.sel)await loadChat(false)}
-    else{const r=await api('GET','/admin/api/support?status=open');paintBadge(r.unread)}
-  }catch(e){}
-}
-function paintBadge(n){const b=$('sup-badge');b.hidden=!n;b.textContent=n>9?'9+':String(n)}
+// Chats are answered in Slack; this page is only the Slack connection.
+const SUP={editingSlack:false};
 async function loadSupport(){
-  const r=await api('GET','/admin/api/support?status='+SUP.filter);
-  SUP.rows=r.rows;paintBadge(r.unread);if(!SUP.editingSlack)paintSlack(r.slack);
-  $('sup-list').innerHTML=r.rows.length?r.rows.map(c=>{
-    const who=c.name?.trim()?c.name:c.email;
-    const snip=(c.last_author==='operator'?'You: ':'')+(c.last_body||'Screenshot');
-    return `<button class="sup-item${c.conversation_id===SUP.sel?' on':''}${c.unread?' unread':''}" onclick="pickChat(${c.conversation_id})">
-      <span class="top"><span class="nm">${esc(who)}</span><span class="when">${esc(supWhen(c.last_message_at))}</span></span>
-      <span class="snip">${esc(snip)}</span></button>`}).join('')
-    :`<div class="sup-empty">${SUP.filter==='open'?'No open chats. Nice.':'Nothing here.'}</div>`;
+  const r=await api('GET','/admin/api/support?status=open');
+  if(!SUP.editingSlack)paintSlack(r.slack);
 }
 function paintSlack(sl){
   const el=$('sup-slack');SUP.slack=sl;
@@ -1612,7 +2000,7 @@ function paintSlack(sl){
     el.innerHTML=`<span class="lbl">Slack</span><span class="muted">Each chat is a thread in <span class="badge ok">${esc(sl.label||sl.channel)}</span> ${ear}</span>
     <span class="row" style="margin-left:auto"><button class="sm" onclick="testSlack(this)">Send test</button><button class="sm" onclick="editSlack()">Change</button></span>
     <span class="muted" id="sup-slack-note" style="flex-basis:100%;font-size:.84rem">${note}</span>`}
-  else{el.innerHTML=`<span class="lbl">Slack</span><span class="muted">Connect Slack and every chat becomes a thread you can answer right there.</span>
+  else{el.innerHTML=`<span class="lbl">Slack</span><span class="muted">Not connected: nobody sees support chats until Slack is.</span>
     <span class="row" style="margin-left:auto"><button class="sm primary" onclick="editSlack()">Connect Slack</button></span>`}
 }
 function editSlack(){SUP.editingSlack=true;const sl=SUP.slack||{};const keep=sl.set?' (leave blank to keep)':'';
@@ -1640,56 +2028,38 @@ async function saveSlack(b){b.disabled=true;$('sup-slack-note').textContent='Che
   try{const sl=await api('PUT','/admin/api/support/slack',{bot_token:$('sup-bot').value,signing_secret:$('sup-sign').value,channel:$('sup-chan').value});
     SUP.editingSlack=false;paintSlack(sl)}
   catch(e){$('sup-slack-note').textContent=errText(e)}finally{b.disabled=false}}
-async function offSlack(){if(!confirm('Disconnect Slack? Chats stay here; nothing more is posted to the channel.'))return;
+async function offSlack(){if(!confirm('Disconnect Slack? Nothing more is posted to the channel, and nobody will see new chats.'))return;
   try{const sl=await api('PUT','/admin/api/support/slack',{off:true});SUP.editingSlack=false;paintSlack(sl)}
   catch(e){$('sup-slack-note').textContent=errText(e)}}
 async function testSlack(b){b.disabled=true;const n=$('sup-slack-note');
   try{await api('POST','/admin/api/support/slack/test');n.textContent='Sent. Check the channel.'}
   catch(e){n.textContent=errText(e)}finally{b.disabled=false}}
-function pickChat(id){SUP.sel=id;history.replaceState(null,'','#/support/'+id);
-  document.querySelectorAll('.sup-item').forEach(b=>b.classList.remove('on'));loadChat(true)}
-async function loadChat(fresh){
-  const id=SUP.sel;let r;
-  try{r=await api('GET','/admin/api/support/'+id)}catch(e){if(e.status===404){SUP.sel=null;$('sup-thread').innerHTML='<div class="sup-empty" style="grid-row:1/-1;align-self:center">That chat is gone.</div>'}return}
-  if(id!==SUP.sel)return;
-  const c=r.conversation,u=r.customer;
-  if(fresh||!$('sup-reply-'+id)){
-    $('sup-thread').innerHTML=`<div class="sup-head" id="sup-head"></div><div class="sup-info" id="sup-info"></div>
-      <div class="sup-msgs" id="sup-msgs"></div>
-      <div class="sup-reply"><textarea id="sup-reply-${id}" placeholder="Write a reply…" onkeydown="if(event.key==='Enter'&&(event.metaKey||event.ctrlKey)){event.preventDefault();sendReply()}"></textarea>
-        <div class="row"><span class="muted" id="sup-reply-note" style="font-size:.84rem">⌘/Ctrl + Enter to send</span><button class="primary" id="sup-send" onclick="sendReply()">Send reply</button></div></div>`;
-    SUP.count=-1;
-  }
-  const who=c.name?.trim()?`${esc(c.name)} <span class="muted">&lt;${esc(c.email)}&gt;</span>`:esc(c.email);
-  $('sup-head').innerHTML=`<div><h2>${who}</h2><div class="sub">${c.account_id?'Signed in':'Visitor'}${c.page?' · started on '+esc(c.page):''} · ${esc(new Date(c.created_at).toLocaleString())}
-      ${c.slack_error?` · <span class="badge warn" title="${esc(c.slack_error)}">not posted to Slack</span>`:''}</div></div>
-    <div class="row">${c.status==='open'?`<button class="sm" onclick="setChat(false)">Close chat</button>`:c.status==='ended'?`<span class="badge" title="They start a new chat to write again.">ended by them</span>`:`<span class="badge">closed</span><button class="sm" onclick="setChat(true)">Reopen</button>`}</div>`;
-  const info=$('sup-info');
-  if(u){const credit=u.credits_usd==null?'—':'$'+Number(u.credits_usd).toFixed(2);
-    const runs=(u.runs||[]).map(x=>`${esc(x.plan)} <span class="muted">(${esc(x.status)}, ${esc(ago(x.started_at))})</span>`).join(' · ')||'none yet';
-    info.hidden=false;info.innerHTML=`<span><span class="k">Account</span><b>#${u.account_id}</b> · joined ${esc(new Date(u.joined).toLocaleDateString())}${u.two_factor?' · 2FA on':''}</span>
-      <span><span class="k">Workspace</span><b>${esc(u.workspace||'(unnamed)')}</b>${u.own_workspace?'':' (a team they belong to)'}</span>
-      <span><span class="k">Credit</span><b>${credit}</b></span><span><span class="k">Plans</span><b>${u.plans}</b></span>
-      <span style="flex-basis:100%"><span class="k">Recent runs</span>${runs}</span>`}
-  else{info.hidden=false;info.innerHTML=`<span class="muted">Not signed in. Replies are emailed to ${esc(c.email)} when they are not on the page.${c.ip?' · IP '+esc(c.ip):''}</span>`}
-  const box=$('sup-msgs');const near=box.scrollHeight-box.scrollTop-box.clientHeight<80;
-  if(r.messages.length!==SUP.count){
-    box.innerHTML=r.messages.map(m=>`<div class="sup-msg${m.author==='operator'?' op':''}">${(m.image_ids||[]).map(i=>`<a href="/admin/api/support/image/${i}" target="_blank" rel="noopener"><img class="sup-shot" src="/admin/api/support/image/${i}" alt="Screenshot"></a>`).join('')}${esc(m.body)}<span class="meta">${m.author==='operator'?esc(m.operator_email)+' · ':''}${esc(new Date(m.created_at).toLocaleString())}</span></div>`).join('');
-    if(near||SUP.count===-1)box.scrollTop=box.scrollHeight;
-    SUP.count=r.messages.length;
-  }
-  if(fresh){$('sup-reply-'+id).focus();loadSupport()}
+
+// ---- alerts: a Slack webhook per event ----------------------------------------
+// The saved webhook never comes back, only a hint of it: it is a credential.
+async function loadAlerts(){
+  const r=await api('GET','/admin/api/alerts');
+  $('alerts').innerHTML=(r.alerts||[]).map(a=>`<tr>
+    <td><b>${esc(a.label)}</b><div class="muted" style="font-size:.82rem">${esc(a.when)}</div></td>
+    <td><input id="al-${a.id}" class="mono" style="width:100%" autocomplete="off" spellcheck="false"
+        placeholder="${a.set?esc(a.hint)+' (paste a new one to replace)':'https://hooks.slack.com/services/…'}"
+        onkeydown="if(event.key==='Enter')saveAlert('${a.id}')">
+      <div id="al-note-${a.id}" class="muted" style="font-size:.82rem;margin-top:.25rem">${a.error?'Last post failed: '+esc(a.error):''}</div></td>
+    <td><span class="row" style="justify-content:flex-end">
+      <span class="badge ${a.set?'ok':''}">${a.set?'on':'off'}</span>
+      <button class="sm primary" onclick="saveAlert('${a.id}')">Save</button>
+      ${a.set?`<button class="sm" onclick="testAlert('${a.id}',this)">Send test</button><button class="sm" onclick="saveAlert('${a.id}',true)">Turn off</button>`:''}
+    </span></td></tr>`).join('');
 }
-async function sendReply(){
-  const ta=$('sup-reply-'+SUP.sel);const body=ta.value.trim();if(!body)return;
-  const b=$('sup-send');b.disabled=true;const note=$('sup-reply-note');
-  try{const r=await api('POST',`/admin/api/support/${SUP.sel}/reply`,{body});ta.value='';
-    note.textContent=r.emailed?'Sent, and emailed to them (they are not on the page).':'Sent. They are on the page and will see it there.';
-    await loadChat(false);loadSupport()}
-  catch(e){note.textContent=errText(e)}finally{b.disabled=false}}
-async function setChat(open){
-  try{await api('POST',`/admin/api/support/${SUP.sel}/status`,{open});await loadChat(false);loadSupport()}
-  catch(e){alert(errText(e))}}
+async function saveAlert(id,off){
+  const v=off?'':$('al-'+id).value.trim();
+  if(!off&&!v){$('al-note-'+id).textContent='Paste the webhook URL Slack gave you.';return}
+  try{await api('PUT','/admin/api/alerts/'+id,{webhook:v});await loadAlerts();$('al-note-'+id).textContent=off?'Turned off.':'Saved.'}
+  catch(e){$('al-note-'+id).textContent=errText(e)}
+}
+async function testAlert(id,b){b.disabled=true;const n=$('al-note-'+id);
+  try{await api('POST','/admin/api/alerts/'+id+'/test');n.textContent='Sent. Check the channel.'}
+  catch(e){n.textContent=errText(e)}finally{b.disabled=false}}
 
 boot();
 </script>

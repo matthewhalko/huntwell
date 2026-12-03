@@ -41,6 +41,7 @@ pub mod usage;
 // endpoint, catalogue and prices. The wire format lives in `chat`.
 pub mod deepseek;
 pub mod groq;
+pub mod openrouter;
 pub mod mistral;
 pub mod openai;
 pub mod xai;
@@ -356,6 +357,7 @@ fn registry() -> &'static Vec<Box<dyn Provider>> {
             Box::new(groq::Groq),
             Box::new(mistral::Mistral),
             Box::new(xai::XAi),
+            Box::new(openrouter::OpenRouter),
         ]
     })
 }
@@ -506,7 +508,9 @@ mod tests {
         sorted.dedup();
         assert_eq!(sorted.len(), ids.len(), "two providers share an id: {ids:?}");
         for p in registry() {
-            assert!(!p.models().is_empty(), "{} lists no models", p.id());
+            // OpenRouter lists nothing in code on purpose: its catalogue is
+            // asked for live and each reply reports its own cost.
+            assert!(!p.models().is_empty() || p.id() == "openrouter", "{} lists no models", p.id());
             for m in p.models() {
                 assert!(m.price.input > 0.0 && m.price.output > 0.0, "{}:{} has no price", p.id(), m.id);
                 assert!(m.price.cached_input <= m.price.input, "{}:{} cached input costs more than fresh", p.id(), m.id);

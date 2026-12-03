@@ -52,7 +52,7 @@ export function TokenChart({ runs, unit, lookback = 100 }: { runs: Run[]; unit: 
   const xEvery = n <= 12 ? 1 : Math.ceil(n / 12)
 
   if (!rows.length) {
-    return <p className="muted">Run a search and token use per execution shows up here.</p>
+    return <p className="muted">Run a search and token use per run shows up here.</p>
   }
 
   return (
@@ -63,7 +63,7 @@ export function TokenChart({ runs, unit, lookback = 100 }: { runs: Run[]; unit: 
           width={W}
           height={H}
           role="img"
-          aria-label={unit === 'usd' ? 'Dollars spent per execution' : 'Tokens used per execution'}
+          aria-label={unit === 'usd' ? 'Dollars spent per run' : 'Tokens used per run'}
         >
           {[0, 0.5, 1].map((p) => {
             const v = max * p

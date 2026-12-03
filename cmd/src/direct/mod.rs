@@ -35,9 +35,25 @@ pub mod memory;
 pub mod tools;
 
 /// Turns — a model reply and the tool calls it asked for — before the loop
-/// insists on an answer. A page budget usually bites first; this is the stop
-/// for a model going in circles.
-const MAX_TURNS: usize = 40;
+/// insists on an answer: the stop for a model going in circles. Never fewer
+/// than this, and for a call with a browser it is set from what the call is
+/// allowed to do ([`turn_limit`]).
+const MIN_TURNS: usize = 40;
+/// …and never more, whatever the allowances.
+const MAX_TURNS: usize = 140;
+/// Turns beyond the pages and searches allowed: clicks, typing, a look at what
+/// is already known, a reply sent again in the right format.
+const SPARE_TURNS: usize = 20;
+/// Turns given to produce the answer once the limit is reached. Tool calls
+/// are refused by then, so each is short; after them the stage is over.
+const ANSWER_TURNS: usize = 3;
+
+/// The turn limit for a call allowed `work` pages and searches. The page and
+/// search allowances are the real limits; this one only catches a call that
+/// spends turns on neither.
+fn turn_limit(work: usize) -> usize {
+    (work + SPARE_TURNS).clamp(MIN_TURNS, MAX_TURNS)
+}
 
 /// Room for the answer. A scrape returns rows, which is a long reply.
 const MAX_OUTPUT: u32 = 16_384;
@@ -86,7 +102,7 @@ fn said(text: &str, max: usize) -> String {
     crate::guard::safe_for_log(&flat, max)
 }
 
-/// The page budget for the call about to be made, set by `pipeline::run_search`
+/// The page budget for the call about to be made, set by the pipeline's search and enrich calls
 /// just before it. A process-global for the same reason `sandbox::run_scope` is
 /// one: it is a property of the run, and threading it through `AgentOpts` would
 /// change a struct the ported CLI path owns.
@@ -98,6 +114,20 @@ pub fn set_page_budget(pages: usize) {
 
 pub fn page_budget() -> usize {
     PAGE_BUDGET.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Web searches the call about to be made may run, set beside the page budget.
+/// 0 = the tools' own rule (twice the pages). A lookup is given fewer: it
+/// knows who it is after, and the people who publish nothing were the ones it
+/// spent every search on.
+static SEARCH_BUDGET: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn set_search_budget(searches: usize) {
+    SEARCH_BUDGET.store(searches, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn search_budget() -> usize {
+    SEARCH_BUDGET.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The trail this call should start from, set alongside the budget. Same
@@ -207,14 +237,30 @@ pub async fn run(opts: Options, task: &str) -> Result<Value> {
     // …and whether it has already been sent back for answering without looking.
     let mut pushed_back = false;
     let trace = tracing_turns();
+    let limit = turn_limit(tools.as_ref().map(|t| t.work_allowed()).unwrap_or(0));
+    // Old pages are reduced a batch at a time where the provider reads an
+    // unchanged conversation from its cache. Our Anthropic requests mark only
+    // the instructions and tools for caching, so there every turn is read in
+    // full whatever we do, and the smallest conversation is the cheapest.
+    let batch = if opts.provider.id() == "anthropic" { 1 } else { context::batch() };
 
     loop {
         turns += 1;
-        if turns > MAX_TURNS {
-            rep.warn(&format!("{} turns without an answer — asking for what it has", MAX_TURNS));
+        // Out of turns: said once, and from here no tool runs, so the next
+        // reply can only be the answer. It used to be said again every turn
+        // while the model went on searching, until the stage's time ran out
+        // and everything it had found went with it.
+        if turns == limit + 1 {
+            rep.warn(&format!("{limit} turns used — asking for what it has"));
+            if let Some(t) = tools.as_mut() {
+                t.close();
+            }
             req.messages.push(Message::User(
                 "Stop searching now and reply with the rows you have, in the format the task asked for.".into(),
             ));
+        }
+        if turns > limit + ANSWER_TURNS {
+            bail!("this stage used its {limit} turns and did not answer when asked — stopped so the run can move on");
         }
 
         if started.elapsed() > deadline() {
@@ -333,6 +379,30 @@ pub async fn run(opts: Options, task: &str) -> Result<Value> {
         // Run what it asked for, in the order it asked.
         let mut results: Vec<Message> = Vec::with_capacity(reply.tool_calls.len());
         for call in &reply.tool_calls {
+            // One search call may carry several searches (`queries`): each is
+            // run, logged and recorded as the search it is, and the model gets
+            // them back together. A turn is the expensive unit, not a search.
+            let queries = if call.name == "web_search" { tools::search_queries(&call.args) } else { Vec::new() };
+            if !queries.is_empty() && (queries.len() > 1 || call.args.get("query").is_none()) {
+                let page = call.args.get("page").cloned().unwrap_or(Value::Null);
+                let (mut found, mut failed): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+                for q in &queries {
+                    let args = serde_json::json!({ "query": q, "page": page });
+                    rep.emit('→', &crate::progress::describe_tool(&call.name, &args));
+                    let outcome = tools.run(&call.name, &args).await;
+                    crate::trail::note_call(&args, &outcome.observed);
+                    if outcome.is_error {
+                        rep.emit('⚠', &crate::guard::safe_for_log(&outcome.content, 160));
+                        failed.push(format!("Search \"{}\": {}", crate::guard::safe_for_log(q, 160), outcome.content));
+                    } else {
+                        found.push(outcome.content);
+                    }
+                }
+                let is_error = found.is_empty();
+                found.extend(failed);
+                results.push(Message::ToolResult { call_id: call.id.clone(), name: call.name.clone(), content: found.join("\n\n"), is_error });
+                continue;
+            }
             rep.emit('→', &crate::progress::describe_tool(&call.name, &call.args));
             let outcome = tools.run(&call.name, &call.args).await;
             // The same two consumers the CLI stream fed.
@@ -359,7 +429,7 @@ pub async fn run(opts: Options, task: &str) -> Result<Value> {
             tool_calls: reply.tool_calls,
         });
         req.messages.extend(results);
-        compacted += context::compact(&mut req.messages);
+        compacted += context::compact(&mut req.messages, batch);
 
         if crate::agent::credits_exhausted() {
             return Err(crate::agent::CreditsExhausted.into());
@@ -391,6 +461,22 @@ fn squeeze(messages: &mut Vec<Message>) {
                 *content = "[a page read earlier; its text was dropped to make room]".into();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn the_turn_limit_leaves_room_for_the_work_allowed() {
+        // 20 pages and 40 searches is 60 turns of work: the old flat 40 cut
+        // such a call off with a third of it left.
+        assert_eq!(turn_limit(60), 80);
+        // A small call keeps the floor, and nothing runs for ever.
+        assert_eq!(turn_limit(8), MIN_TURNS);
+        assert_eq!(turn_limit(0), MIN_TURNS);
+        assert_eq!(turn_limit(500), MAX_TURNS);
     }
 }
 
@@ -499,6 +585,8 @@ mod tests {
         std::env::set_var("OPENAI_BASE_URL", format!("http://127.0.0.1:{}", model_addr.port()));
         std::env::set_var("OPENAI_API_KEY", "test");
         std::env::set_var("HUNTWELL_LLM_ATTEMPTS", "1");
+        // Three pages are not a batch: reduced every turn, so it shows.
+        std::env::set_var("HUNTWELL_CONTEXT_BATCH", "1");
 
         // --- run it --------------------------------------------------------
         let provider = crate::llm::provider("openai").unwrap();
@@ -539,7 +627,7 @@ mod tests {
         for forbidden in ["shell", "glob", "read", "write", "evaluate", "websearch"] {
             assert!(!offered.iter().any(|n| n.to_lowercase().contains(forbidden)), "{forbidden} was offered: {offered:?}");
         }
-        assert!(first.contains("last two pages"), "the model is told how the conversation works");
+        assert!(first.contains("last 2 pages"), "the model is told how the conversation works");
 
         // The second turn carries the real page, read out of real Chrome.
         let second = seen[1].to_string();
@@ -610,7 +698,7 @@ mod tests {
         let sent = seen.lock().unwrap_or_else(|e| e.into_inner())[0].clone();
         assert!(sent.get("tools").is_none(), "a text call is offered no tools: {sent}");
         assert!(sent.to_string().contains("SECURITY CONTRACT"), "the contract still applies");
-        assert!(!sent.to_string().contains("last two pages"), "and the page rule does not, since there are none");
+        assert!(!sent.to_string().contains("last 2 pages"), "and the page rule does not, since there are none");
 
         std::env::remove_var("OPENAI_BASE_URL");
         std::env::remove_var("OPENAI_API_KEY");

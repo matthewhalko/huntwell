@@ -437,6 +437,14 @@ pub struct PlanDraftRequest {
     /// that reads like a report cannot produce one where reports are off.
     #[serde(default)]
     pub allowed: Vec<String>,
+    /// The must-haves chosen with the prompt (`plan.require_contact`), so a
+    /// plan for personal emails is written as one (`require::PERSONAL_DRAFT_GUIDE`).
+    #[serde(default)]
+    pub require: String,
+    /// The workspace has the `creeper` module: set by the server from the
+    /// account's row, never from a request body.
+    #[serde(default)]
+    pub creeper: bool,
 }
 
 fn default_true() -> bool {
@@ -654,7 +662,7 @@ Respond with ONLY a fenced ```json``` object (no other prose):
 }}"#
     );
 
-    let opts = AgentOpts { force: true, progress: Level::Off, model: crate::agent::draft_model() };
+    let opts = AgentOpts { force: true, progress: Level::Off, model: crate::agent::draft_model_for("artifacts") };
     let value = ask_agent("artifact plan draft", &prompt, opts).map_err(|e| anyhow!("cursor agent: {e}"))?;
     let draft_val = value
         .get("draft")
@@ -692,6 +700,77 @@ Respond with ONLY a fenced ```json``` object (no other prose):
 }
 
 /// "auto" target: one tiny agent call infers what the brief is asking for —
+/// Whether a report's brief asks, in so many words, for a person's personal
+/// details. Word patterns, not a model call: this decides what a plan may
+/// collect, so it should not vary between two readings of the same sentence.
+/// "Everything about him" alone is not it.
+pub(crate) fn asks_for_personal_details(brief: &str) -> bool {
+    let b = brief.to_lowercase();
+    [
+        "personal detail", "personal info", "personal contact", "personal email", "personal phone", "personal address",
+        "personal background", "personal life", "private detail", "home address", "residential address", "home phone",
+        "where he lives", "where she lives", "where they live", "lives at",
+    ]
+    .iter()
+    .any(|w| b.contains(w))
+}
+
+/// What the drafter is told when a report's brief asks for personal details.
+/// The limits are the ones every people search here runs under
+/// (`DEFAULT_ENRICH_PROMPT_INDIVIDUAL` and the individual drafting guide):
+/// published, found-only, the right person, and never the sensitive kinds.
+const PERSONAL_REPORT_GUIDE: &str = r#"
+THE DESCRIPTION ASKS FOR PERSONAL DETAILS. When the subject is a person, the ScrapePrompt must:
+- include a "Personal details" section: home address, personal email, personal phone, and the
+  personal background the person or a public record publishes (home town, where they live now,
+  age or year of birth when published, interests, personal sites and public social profiles);
+- say where such details are published: the person's own sites and profiles, public records
+  (property and business filings, licence and registration records, court records), local news,
+  club, alumni and event listings;
+- NOT tell the agent to exclude personal or residential information, and not restrict the
+  report to professional matters;
+- keep these limits, in these words or close to them:
+  * found-only: a detail goes in only when it is published on a page the agent opened, with
+    that page cited beside it. Never guess, infer or construct an address, email or phone.
+  * the right person: a personal detail is attached only when at least two things on the same
+    page tie it to this person (full name plus city, employer, age, photo or licence number).
+    Where a page may describe someone else of the same name, say so and leave the detail out.
+  * no people-search or data-broker sites, and nothing behind a login or paywall.
+  * nothing about anyone under 18; no profile of family members; no health, financial,
+    religious, political or ethnicity details."#;
+
+/// What the drafter is told for a workspace with the `creeper` module
+/// (licensed investigators and government, by policy). Wider than
+/// [`PERSONAL_REPORT_GUIDE`], and the run holds it to `pipeline::CREEPER_RULES`.
+const CREEPER_REPORT_GUIDE: &str = r#"
+THIS WORKSPACE DOES INVESTIGATIVE RESEARCH. When the subject is a person, the ScrapePrompt must
+ask for a full background, not only a professional one:
+- sections for: identity (names used, age or year of birth when published), addresses (current
+  and earlier, with dates), phones and emails, employment and business interests, property and
+  vehicles on public record, criminal record (arrests, charges, convictions, sentences,
+  warrants, inmate and corrections records, sex-offender registry entries), traffic and parking
+  citations and other infractions, civil court records (lawsuits, bankruptcy, liens, judgments,
+  evictions, protective orders where public), licences and registrations with any disciplinary
+  action, political records that are public (donations, registration,
+  offices held or sought), online presence (sites, social profiles, usernames), adult relatives
+  and known associates (name and relationship), and news coverage;
+- say where to look: people-search and data-broker sites, state and county court case
+  searches, federal court records, sheriff and police arrest logs, corrections and inmate
+  locators, sex-offender registries, municipal traffic and parking citation lookups, property
+  and business registries, social profiles, the person's own pages, local news;
+- say that every criminal or court entry gives the court or agency, the date, the case or
+  citation number when shown, and the outcome, and never calls an arrest or a charge a
+  conviction: where the outcome is not shown, the report says it is unknown;
+- NOT tell the agent to exclude personal, residential, financial or political information, to
+  avoid people-search sites or social sites, or to keep to professional matters;
+- keep these limits, in these words or close to them:
+  * found-only: every detail is published on a page the agent opened, with that page cited
+    beside it. Never guess, infer or construct anything.
+  * the right person: a detail is attached only when at least two things on the same page tie
+    it to this person. Where a page may describe someone else of the same name, say so.
+  * nothing behind a login or paywall.
+  * nothing about anyone under 18; no health, religious or ethnicity details."#;
+
 /// Drafts a plan for the two subject-shaped kinds: a written report about one
 /// subject, or the files about it. They share a shape — a `Subject` plus a
 /// research prompt — so they share a drafter and differ only in the brief the
@@ -740,6 +819,17 @@ Design the plan:
         }
     };
 
+    // Personal details are written into a report only when the brief asks for
+    // them in so many words; otherwise what a report on a person covers is the
+    // drafter's call, and it keeps to the professional.
+    let task = if kind == store::PlanKind::Report && req.creeper {
+        format!("{task}\n{CREEPER_REPORT_GUIDE}")
+    } else if kind == store::PlanKind::Report && asks_for_personal_details(icp) {
+        format!("{task}\n{PERSONAL_REPORT_GUIDE}")
+    } else {
+        task.to_string()
+    };
+
     let prompt = format!(
         r#"You are authoring a Huntwell search plan from a short description.
 {task}
@@ -762,7 +852,11 @@ Respond with ONLY a fenced ```json``` object (no other prose):
   "draft": {{"Source": "...", "Subject": "...", "ScrapePrompt": "...", "SeedVarsJSON": "{{}}"}}}}"#
     );
 
-    let opts = AgentOpts { force: true, progress: Level::Off, model: crate::agent::draft_model() };
+    let opts = AgentOpts {
+        force: true,
+        progress: Level::Off,
+        model: crate::agent::draft_model_for(crate::agent::plan_type_of(kind.as_str(), req.creeper)),
+    };
     let value = ask_agent("plan draft", &prompt, opts).map_err(|e| anyhow!("cursor agent: {e}"))?;
     let draft_val = value.get("draft").cloned().unwrap_or(value.clone());
     let mut sc = merge_draft(Some(&base), &draft_val)?;
@@ -957,6 +1051,10 @@ pub fn draft_from_brief(req: &PlanDraftRequest) -> Result<SourceConfig> {
     let audience = audience_rules(&plan_type);
     let scrape_guide = scrape_quality_guide(&plan_type);
     let also_author = also_author_block(&plan_type);
+    let personal = if crate::require::drafts_for_personal(&req.require, icp) { crate::require::PERSONAL_DRAFT_GUIDE } else { "" };
+    // Neither prompt gets a "confirm it in the state registry" step: runs are
+    // told to skip one anyway (`pipeline::NO_REGISTRY`).
+    let no_registry = format!("In BOTH ScrapePrompt and EnrichPrompt, write no step that confirms a business in a registry:{}", crate::pipeline::NO_REGISTRY);
     let prompt = format!(
         r#"You are authoring a huntwell SourceConfig from a short ICP description.
 Huntwell runs Cursor agent + Chrome at scrape time; you are only
@@ -978,6 +1076,8 @@ Wizard preferences (honor these; fill anything missing):
 {audience}
 {site_brief}
 {scrape_guide}
+{personal}
+{no_registry}
 
 
 {also_author}
@@ -1004,7 +1104,7 @@ marketing script, not a stub."#
     let opts = AgentOpts {
         force: true,
         progress: Level::Off,
-        model: crate::agent::draft_model(),
+        model: crate::agent::draft_model_for("prospects"),
     };
     let value = ask_agent("plan draft", &prompt, opts)
         .map_err(|e| anyhow!("cursor agent: {e}"))?;
@@ -1390,6 +1490,24 @@ pub fn default_draft_for(plan_type: &str) -> SourceConfig {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_report_collects_personal_details_only_when_asked_by_name() {
+        for b in [
+            "a report on Jane Doe in Austin, including personal details like her home address",
+            "Background on John Roe: career, and his personal email and phone",
+            "everything about Sam Poe and where he lives",
+        ] {
+            assert!(asks_for_personal_details(b), "{b}");
+        }
+        for b in [
+            "please create a professional report on Jane Doe in new york, i want to know everything about her",
+            "write me a report on Stripe's pricing",
+            "a brief on Acme's head office address and personnel",
+        ] {
+            assert!(!asks_for_personal_details(b), "{b}");
+        }
+    }
 
     #[test]
     fn quick_kind_takes_the_obvious_cases() {

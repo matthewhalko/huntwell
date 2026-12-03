@@ -221,6 +221,13 @@ struct NewPlan {
     /// decide.
     #[serde(default)]
     kind: Option<String>,
+    /// Contact details a result must have to be kept: any of `work_email`,
+    /// `personal_email`, `shared_email` (any ticked kind is accepted), `phone`,
+    /// `linkedin`, `work_address`, `home_address` (either address kind is
+    /// accepted; `address` means both). Every kind of detail listed is needed,
+    /// unless `any` is in the list: then one of them is enough. Omit for the default.
+    #[serde(default)]
+    require: Option<Vec<String>>,
 }
 
 /// Creates a plan from a sentence. Returns at once with `status: "drafting"` —
@@ -251,6 +258,7 @@ async fn create_plan(
         columns: body.columns,
         sites: body.sites,
         kind: body.kind,
+        require: body.require,
     };
     match super::api::create_plan_from_brief(&state, c.workspace, req).await {
         Ok(p) => (StatusCode::CREATED, Json(plan_json(&p))).into_response(),
@@ -433,7 +441,10 @@ async fn start_execution(
     let args = crate::pipeline::RunArgs {
         target: q.get("target").and_then(|v| v.parse().ok()),
         // The most tokens this run may spend; it stops there and keeps what it found.
-        max_tokens: q.get("max_tokens").and_then(|v| v.parse::<i64>().ok()).filter(|n| *n > 0),
+        // Left out, the run has the default ceiling for what it was asked to
+        // find (`pipeline::token_cap`); 0 is no limit, chosen.
+        max_tokens: q.get("max_tokens").and_then(|v| v.parse::<i64>().ok()).filter(|n| *n >= 0),
+        keep_going: q.get("keep_going").is_some_and(|v| v == "true" || v == "1"),
         ..Default::default()
     };
     match super::runner::start(&state, c.workspace, plan.plan_id, "api", args).await {

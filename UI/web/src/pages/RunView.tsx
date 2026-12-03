@@ -1,10 +1,13 @@
+import { stoppedText } from '../components/StoppedEarly'
 import React, { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, can, fmtTokens, LogLine, Run } from '../api'
-import { useAuth } from '../auth'
-import { StatusBadge, useToast } from '../components/ui'
+import { useAdvanced, useAuth } from '../auth'
+import { Badge, StatusBadge, useToast } from '../components/ui'
+import { CheckIcon, SearchIcon } from '../components/icons'
 import BrowserView from '../components/BrowserView'
-import { RunActivity, runProgress, toActivity } from '../components/RunActivity'
+import { PatternBackdrop } from '../components/PatternBackdrop'
+import { RunActivity, runEstimate, runNow, runProgress, toActivity } from '../components/RunActivity'
 
 /// "Today, 2:14 PM" when it is today, otherwise a short date with the clock.
 function when(s?: string | null): string {
@@ -51,6 +54,7 @@ function startedBy(trigger: string): string {
   if (trigger === 'manual') return 'You'
   if (trigger === 'schedule') return 'A schedule'
   if (trigger === 'api') return 'The API'
+  if (trigger === 'support') return 'Huntwell support'
   return trigger || '—'
 }
 
@@ -60,12 +64,20 @@ export default function RunView() {
   const { id } = useParams()
   const nav = useNavigate()
   const toast = useToast()
+  // Basic mode gets the short version of this page: what it is doing, how far
+  // it has got, and the two things to do about it. The full record (facts,
+  // tokens, every step) is advanced mode's, or one click on "Show details".
+  const advanced = useAdvanced()
+  const [details, setDetails] = useState(false)
+  const full = advanced || details
   const [run, setRun] = useState<Run | null>(null)
   const [lines, setLines] = useState<LogLine[]>([])
   const [away, setAway] = useState(false)
   const box = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
   const lastSeq = useRef(0)
+  // The furthest the progress estimate has got, so the bar never goes back.
+  const furthest = useRef(0)
 
   const atBottom = (el: HTMLDivElement) => el.scrollHeight - el.scrollTop - el.clientHeight < 48
 
@@ -79,6 +91,7 @@ export default function RunView() {
 
   useEffect(() => {
     lastSeq.current = 0
+    furthest.current = 0
     pinned.current = true
     setAway(false)
     setLines([])
@@ -137,7 +150,7 @@ export default function RunView() {
   const cancel = async () => {
     try {
       await api.post(`/api/executions/${id}/cancel`)
-      toast('Execution cancelled')
+      toast('Run stopped')
       nav(run?.plan_id ? `/app/plans/${run.plan_id}` : '/app/plans')
     } catch (e: any) {
       toast(e.message, true)
@@ -155,13 +168,117 @@ export default function RunView() {
   }, [live])
   const acts = toActivity(lines)
   const prog = runProgress(acts)
+  if (!full) {
+    const found = run?.new_prospects || 0
+    const failed = run?.status === 'failed'
+    const stopped = run?.status === 'cancelled'
+    const headline = !run
+      ? ''
+      : run.status === 'queued'
+        ? 'Waiting to start…'
+        : live
+          ? (prog.stage || 'Searching the web') + '…'
+          : failed
+            ? "This run didn't finish"
+            : stopped
+              ? 'Stopped'
+              : found > 0
+                ? `Done. ${found.toLocaleString()} found`
+                : 'Done. Nothing new this time'
+    // An estimate of how far through it is (see `runEstimate`), held at its
+    // highest so far and short of full until the run has actually ended.
+    const target = Number((run?.args_json as { target?: number } | null)?.target) || 0
+    if (run && live && run.status !== 'queued') furthest.current = Math.max(furthest.current, Math.min(0.97, runEstimate(acts, found, target)))
+    const pct = !run || run.status === 'queued' ? 0 : live ? Math.max(3, Math.round(furthest.current * 100)) : 100
+    const doing = live && run?.status !== 'queued' ? runNow(acts) : ''
+    return (
+      <div className="run-simple">
+        {/* The home page's moving dot grid, filling the pane behind the card. */}
+        <PatternBackdrop tone="page" />
+        {watching && <BrowserView id={id!} acts={acts} onClose={() => setWatching(false)} />}
+        {run && (
+          <Link to={`/app/plans/${run.plan_id}`} state={{ tab: 'results' }} className="run-simple-back">
+            ← Back
+          </Link>
+        )}
+        {run && (
+          <div className={'run-hero' + (live ? ' live' : '')} role="status">
+            {live ? (
+              <div className="run-radar big" aria-hidden>
+                <span />
+                <span />
+                <span />
+                <SearchIcon size={30} />
+              </div>
+            ) : (
+              <div className={'run-hero-mark' + (failed ? ' bad' : stopped ? ' off' : '')} aria-hidden>
+                {failed ? '!' : <CheckIcon size={40} />}
+              </div>
+            )}
+            <h1 key={headline}>{headline}</h1>
+            {/* Which search this is, as a pill under what it is doing. */}
+            <div className="run-hero-plan" title={run.source}>
+              {run.source}
+            </div>
+            {/* What it is doing this moment; the space is kept so the card does not jump. */}
+            {live && (
+              <p className="run-now" key={doing}>
+                {doing || '\u00a0'}
+              </p>
+            )}
+            {live && run.status !== 'queued' && (
+              <div className="run-meter">
+                <div className="run-meter-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+                  <div className="run-meter-fill" style={{ width: pct + '%' }} />
+                </div>
+                <div className="run-meter-text">About {pct}% done</div>
+              </div>
+            )}
+            {!live && stoppedText(run) && <p className="run-now">{stoppedText(run)}</p>}
+            <div className="run-hero-pills">
+              {/* Finished, the headline already says how many. */}
+              {live && <Badge kind={found > 0 ? 'ok' : ''}>{`${found.toLocaleString()} found so far`}</Badge>}
+              {(run.not_kept || 0) > 0 && <Badge>{`${run.not_kept!.toLocaleString()} missing a must-have`}</Badge>}
+              {prog.pages > 0 && <Badge>{`${prog.pages.toLocaleString()} page${prog.pages === 1 ? '' : 's'} read`}</Badge>}
+              {run.status !== 'queued' && <Badge>{`${live ? 'running for' : 'took'} ${ranFor(run.started_at, live ? null : run.finished_at, nowMs)}`}</Badge>}
+            </div>
+            <div className="row run-hero-actions">
+              {live && run.watchable && (
+                <button className="btn" onClick={watch}>
+                  ▷ Watch the browser
+                </button>
+              )}
+              {live && write && (
+                <button className="btn danger" onClick={cancel}>
+                  ■ Stop
+                </button>
+              )}
+              {!live && (
+                <Link to={`/app/plans/${run.plan_id}`} state={{ tab: 'results' }} className="btn primary lg">
+                  {found > 0 ? 'See results' : 'Back to the plan'}
+                </Link>
+              )}
+            </div>
+            <button type="button" className="linkish run-simple-more" onClick={() => setDetails(true)}>
+              Show details
+            </button>
+          </div>
+        )}
+      </div>
+    )
+  }
   return (
     <>
-      {watching && <BrowserView id={id!} onClose={() => setWatching(false)} />}
+      {watching && <BrowserView id={id!} acts={acts} onClose={() => setWatching(false)} />}
+      {!advanced && (
+        <button type="button" className="linkish plan-back" onClick={() => setDetails(false)}>
+          ← Hide details
+        </button>
+      )}
       <div className="page-head run-head">
         <div className="run-head-top">
           <h1>
-            Execution #{id} {run && <StatusBadge status={run.status} />}
+            Run #{id} {run && <StatusBadge status={run.status} />}
           </h1>
           <div className="row">
             {live && run?.watchable && (
@@ -171,11 +288,11 @@ export default function RunView() {
             )}
             {live && write && (
               <button className="btn danger" onClick={cancel}>
-                ■ Cancel execution
+                ■ Stop run
               </button>
             )}
             {run && !live && run.new_prospects > 0 && (
-              <Link to={`/app/prospects?plan_id=${run.plan_id}`} className="btn primary">
+              <Link to={`/app/plans/${run.plan_id}`} state={{ tab: 'results' }} className="btn primary">
                 See artifacts
               </Link>
             )}
@@ -216,6 +333,8 @@ export default function RunView() {
           <span>
             <b>{run.new_prospects}</b> found
           </span>
+          {(run.not_kept || 0) > 0 && <span className="muted">{run.not_kept} missing a must-have</span>}
+          {(run.web_searches || 0) > 0 && <span className="muted">{run.web_searches} API searches</span>}
           {run.new_prospects > 0 && run.tokens > 0 ? (
             <span className="muted">{fmtTokens(Math.round(run.tokens / run.new_prospects))} each</span>
           ) : (

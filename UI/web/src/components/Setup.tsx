@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { api, Billing } from '../api'
 import { useAuth } from '../auth'
 import { CardDialog } from './CardDialog'
-import { CardBrandIcon, cardBrandLabel } from './icons'
+import { CardBrandIcon, cardBrandLabel, BrandMark } from './icons'
 import { ModalBackdrop } from './ui'
 
 /// The zone the browser is already in. Nobody is asked for it — a person whose
@@ -85,9 +85,7 @@ export default function Setup({ resume, onClose }: { resume?: () => void; onClos
     <ModalBackdrop className="setup-bg">
       <div className="modal setup">
         <div className="setup-mark">
-          <span className="grad-text" aria-hidden>
-            ✦
-          </span>
+          <BrandMark />
           <span className="word">huntwell</span>
         </div>
         <h2>{firstName ? `Welcome, ${firstName}` : 'Welcome'}</h2>
@@ -111,7 +109,7 @@ export default function Setup({ resume, onClose }: { resume?: () => void; onClos
                 ) : free ? (
                   `You have ${'$' + (billing?.credits_usd ?? 0).toFixed(2)} of credit on us — no card needed until it's used up. You'll be asked for one then.`
                 ) : (
-                  'Executions cost money, so a card comes first. You then buy credits and spend only those.'
+                  'Runs cost money, so a card comes first. You then buy credits and spend only those.'
                 )}
               </p>
               {!ready && (

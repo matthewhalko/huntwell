@@ -59,7 +59,8 @@ ADMIN_COGNITO_CLIENT_ID=...
 #ADMIN_COGNITO_CLIENT_SECRET=...
 #ADMIN_COGNITO_REGION=us-east-1
 # One IAM user allowed AdminCreateUser / AdminSetUserPassword / AdminDeleteUser /
-# AdminSetUserMFAPreference / AdminGetUser on BOTH pools and nothing else —
+# AdminSetUserMFAPreference / AdminGetUser on BOTH pools (and DescribeUserPool on
+# the users' pool, for its password policy) and nothing else —
 # never the bootstrap key.
 AWS_COGNITO_KEY=AKIA...
 AWS_COGNITO_SECRET=...
@@ -76,12 +77,32 @@ AWS_COGNITO_SECRET=...
 # own agent loop; a bare id runs through the Cursor CLI. Only the providers you
 # set a key for are offered on the admin's Models page.
 # GEMINI_API_KEY=
+# Web search through Brave's API instead of a browser (admin → Models → Web search turns it on).
+# BRAVE_SEARCH_API_KEY=
+# What a search costs, USD per 1,000 (default 5) — charged to the workspace at cost, as tokens.
+# HUNTWELL_WEB_SEARCH_USD_PER_1000=5
+# Or through Serper (Google's results, ten a search): pick it under admin → Models → Web search.
+# SERPER_API_KEY=
+# What a workspace is charged per 1,000 searches, whichever provider answers (default 5).
+# HUNTWELL_WEB_SEARCH_CHARGE_USD_PER_1000=5
+# What a Serper search costs us, USD per 1,000 (default 1: its smallest pack).
+# HUNTWELL_SERPER_USD_PER_1000=1
+# The Jev layer (TypeSafe), for workspaces with the "Jev layer" module (admin → Users → Modules): Jev decides which
+# lookups, search results and pages are worth the model's time.
+# TYPESAFE_API_KEY=
+# A lookup is skipped when Jev's probability is under this (default 0.2; 0 = never skip, only log).
+# HUNTWELL_JEV_SKIP_BELOW=0.2
+# A search result or a page is left out under this (default 0.1; 0 = leave nothing out).
+# HUNTWELL_JEV_DROP_BELOW=0.1
+# Pieces to hold off: skip, pick, rank, results, page (or all).
+# HUNTWELL_JEV_OFF=
 # ANTHROPIC_API_KEY=
 # OPENAI_API_KEY=
 # DEEPSEEK_API_KEY=      # cheapest, but a Chinese company — page content leaves the US
 # GROQ_API_KEY=
 # MISTRAL_API_KEY=
 # XAI_API_KEY=
+# OPENROUTER_API_KEY=    # one key for most labs' models; content goes on to whoever serves the model chosen
 # <PROVIDER>_BASE_URL=   # optional: a proxy or a regional endpoint
 
 BROWSERBASE_API_KEY=bb_...

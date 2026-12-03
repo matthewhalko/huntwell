@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { BrandMark } from '../components/icons'
 import { SkeletonFields, useLoadView } from '../components/Skeleton'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { api, AuthConfig, InvitationInfo } from '../api'
 import { useAuth } from '../auth'
+import { pendingJoin } from './Join'
 import { Field, NewPasswordFields, passwordsMatch } from '../components/ui'
 import { PatternBackdrop } from '../components/PatternBackdrop'
 
@@ -103,9 +105,7 @@ export function Shell({ title, children }: { title: string; children: React.Reac
       <PatternBackdrop />
       <div className="card raised">
         <Link to="/" className="brand" aria-label="Huntwell home" style={{ color: 'var(--text)', padding: '0 0 1rem', textDecoration: 'none', width: 'fit-content' }}>
-          <span className="grad-text" aria-hidden>
-            ✦
-          </span>
+          <BrandMark />
           <span className="word">huntwell</span>
         </Link>
         <h1>{title}</h1>
@@ -209,6 +209,11 @@ export function Login() {
     <Shell title="Welcome back">
       <form onSubmit={submit}>
         {err && <div className="error">{err}</div>}
+        {joinToken && typeof loc.state?.joining === 'string' && (
+          <p className="muted">
+            Sign in to join <b>{loc.state.joining}</b>.
+          </p>
+        )}
         <Field label="Email">
           {/* On a dev server "test" is an address too, with no password. */}
           <input type={devLogin ? 'text' : 'email'} value={email} onChange={(e) => setEmail(e.target.value)} autoFocus autoComplete="email" required />
@@ -291,7 +296,7 @@ function SignupForm({ cfg, invite, info }: { cfg: AuthConfig; invite?: string; i
       await refresh()
       // A teammate's invitation is accepted on its own page, which says which
       // workspace they are joining.
-      nav(info?.kind === 'team' && invite ? `/join/${encodeURIComponent(invite)}` : '/app', { replace: true })
+      nav(info?.kind === 'team' && invite ? `/join/${encodeURIComponent(invite)}` : '/app', { replace: true, state: { accept: true } })
     } catch (e: any) {
       setErr(e.message)
       if (needsChallenge) setResetKey((k) => k + 1)
@@ -381,8 +386,8 @@ function WaitlistForm({ cfg, inviteErr }: { cfg: AuthConfig; inviteErr: string }
     <Shell title="Request access">
       {inviteErr ? (
         <div className="notice" style={{ margin: '0 0 0.9rem' }}>
-          That invitation link didn't work — {inviteErr.replace(/^./, (c) => c.toLowerCase())}. Ask whoever sent it for a new one, or
-          request access below.
+          That invitation link didn't work — {inviteErr.replace(/^./, (c) => c.toLowerCase())}. If you already created your account,{' '}
+          <Link to="/login">sign in</Link>. Otherwise ask whoever sent it for a new one, or request access below.
         </div>
       ) : (
         <p className="muted" style={{ marginTop: '-0.4rem' }}>
@@ -418,15 +423,25 @@ function WaitlistForm({ cfg, inviteErr }: { cfg: AuthConfig; inviteErr: string }
 export function CheckEmail() {
   const { me, loading, refresh } = useAuth()
   const nav = useNavigate()
+  const loc = useLocation() as any
   const [code, setCode] = useState('')
   const [err, setErr] = useState('')
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   // Once the address is confirmed, one more optional step: an authenticator.
   const [offerMfa, setOfferMfa] = useState(false)
+  // Someone who made their account from a team invitation goes on to accept
+  // it: they used to land in an empty workspace of their own instead.
+  const onward = () => {
+    const from: string = loc.state?.from || ''
+    const token = pendingJoin()
+    const join = from.startsWith('/join/') ? from : token ? `/join/${encodeURIComponent(token)}` : ''
+    if (join) nav(join, { replace: true, state: { accept: true } })
+    else nav('/app', { replace: true })
+  }
   useEffect(() => {
     if (!loading && !me) nav('/login', { replace: true })
-    if (me?.email_verified && !offerMfa) nav('/app', { replace: true })
+    if (me?.email_verified && !offerMfa) onward()
   }, [me, loading, nav, offerMfa])
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -469,7 +484,7 @@ export function CheckEmail() {
       <Shell title="Email confirmed">
         <MfaSetup
           intro="Optional, but a good idea: an authenticator app makes your account safe even if your password leaks."
-          onDone={() => nav('/app', { replace: true })}
+          onDone={onward}
           skipLabel="Skip for now"
         />
       </Shell>

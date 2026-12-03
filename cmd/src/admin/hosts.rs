@@ -91,6 +91,9 @@ pub async fn pick_for_placement(state: &Admin) -> Result<Host> {
     Ok(candidates.remove(0).0)
 }
 
+/// What a VM's row says when Incus reported it gone.
+const GONE: &str = "the instance no longer exists on the host";
+
 /// Bring one host's view up to date.
 pub async fn reconcile_host(state: &Admin, h: &Host) {
     if is_local(h) {
@@ -120,19 +123,40 @@ pub async fn reconcile_host(state: &Admin, h: &Host) {
     let mut seen = Vec::new();
     for vm in vms.iter().filter(|v| v.is_worker()) {
         let names = vm.slot_names();
-        let status = incus::instance_status(h.remote(), &vm.name).await;
+        let seen_now = incus::instance_seen(h.remote(), &vm.name).await;
+        let status = match &seen_now {
+            incus::Seen::Status(s) => Some(s.clone()),
+            _ => None,
+        };
+        // Wrongly written off by an earlier pass (Incus was restarting when it
+        // was asked): the VM is there and running, so say so again.
+        let written_off = vm.status == "Failed" && vm.last_error == GONE;
+        let mut running = vm.status == "Running";
         // Keep the console honest about a VM someone changed by hand.
-        match status.as_deref() {
-            None if vm.status == "Running" => {
-                let _ = store::set_vm_status(&state.db, vm.vm_id, "Failed", "the instance no longer exists on the host").await;
+        match &seen_now {
+            // Only Incus's own "not found". No answer at all is not an answer.
+            incus::Seen::Gone if running => {
+                let _ = store::set_vm_status(&state.db, vm.vm_id, "Failed", GONE).await;
             }
-            Some("Stopped") if vm.status == "Running" => {
+            incus::Seen::Status(s) if s == "Stopped" && running => {
                 let _ = store::set_vm_status(&state.db, vm.vm_id, "Stopped", "").await;
+            }
+            incus::Seen::Status(s) if s == "Running" && written_off => {
+                tracing::info!(host = h.name, vm = vm.name, "worker VM is running after all: restored");
+                running = store::set_vm_status(&state.db, vm.vm_id, "Running", "").await.is_ok();
+            }
+            incus::Seen::Unknown => {
+                tracing::warn!(host = h.name, vm = vm.name, "incus did not answer about this VM: its state is left as it was");
             }
             _ => {}
         }
-        let active = if status.as_deref() == Some("Running") && vm.status == "Running" {
+        let active = if status.as_deref() == Some("Running") && running {
             slot_states(h, &vm.name, vm.slots).await
+        } else if seen_now == incus::Seen::Unknown && running {
+            // Nothing was learnt this pass: keep the slots as they were, so
+            // placement does not lose a healthy VM for one missed answer.
+            let before = state.slots.lock().await.get(&h.host_id).cloned().unwrap_or_default();
+            names.iter().map(|n| before.iter().any(|s| &s.name == n && s.ready)).collect()
         } else {
             vec![false; names.len()]
         };

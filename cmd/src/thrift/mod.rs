@@ -7,6 +7,7 @@
 //!
 //!   - [`page`]       read a public page over plain HTTP, behind the download guards
 //!   - [`structured`] the page's own published data (schema.org), as a head start for enrich
+//!   - [`contact`]    addresses a site's contact and team pages publish, as a head start for enrich
 //!   - [`watch`]      skip a scheduled run when the sites it watches show nothing new
 //!   - [`trim`]       cut repeated page furniture out of what the browser tools return
 //!   - [`twins`]      the same listing found on two sites is enriched once
@@ -15,6 +16,7 @@
 //!
 //! `HUNTWELL_THRIFT_OFF` switches pieces off by name (comma-separated, or `all`).
 
+pub mod contact;
 pub mod filters;
 pub mod page;
 pub mod rounds;

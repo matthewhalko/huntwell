@@ -201,6 +201,22 @@ const SHARED_SETTINGS: &[&str] = &[
     "MISTRAL_BASE_URL",
     "XAI_API_KEY",
     "XAI_BASE_URL",
+    "OPENROUTER_API_KEY",
+    "OPENROUTER_BASE_URL",
+    // Web search through an API instead of a browser (websearch.rs): the
+    // worker is where the search and enrich stages run.
+    "BRAVE_SEARCH_API_KEY",
+    "HUNTWELL_WEB_SEARCH_USD_PER_1000",
+    "SERPER_API_KEY",
+    "HUNTWELL_SERPER_USD_PER_1000",
+    "HUNTWELL_WEB_SEARCH_CHARGE_USD_PER_1000",
+    // Jev (jev.rs): asked by the run, so by the worker.
+    "TYPESAFE_API_KEY",
+    "HUNTWELL_JEV_MODEL",
+    "HUNTWELL_JEV_SKIP_BELOW",
+    "HUNTWELL_JEV_DROP_BELOW",
+    "HUNTWELL_JEV_OFF",
+    "HUNTWELL_JEV_USD_PER_MTOKEN",
     "HUNTWELL_LLM_CONCURRENCY",
     "HUNTWELL_AGENT_TRACE",
     "HUNTWELL_CONTEXT_PAGES",

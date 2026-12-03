@@ -21,6 +21,12 @@ search_frontier.sql
 search_query.sql
 visited_page.sql
 watched_page.sql
+# Rows a plan looked up and did not keep (missing a must-have).
+turned_away.sql
+# Rows a search found that no run has looked up yet.
+candidate.sql
+# Sites a search opened and returned nothing from.
+passed_over.sql
 # The edges between them: the plan's knowledge graph.
 trail_edge.sql
 prompt_variant.sql
@@ -52,4 +58,8 @@ contact_activity.sql
 support_conversation.sql
 support_message.sql
 support_attachment.sql
+# Slack messages owed to the operators' channels (admin → Alerts).
+operator_alert.sql
 setting.sql
+# Operators signed in to the admin console, so a deploy does not sign them out.
+admin_session.sql

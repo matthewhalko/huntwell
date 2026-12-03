@@ -393,7 +393,7 @@ async fn search_results(state: &App, c: &McpCaller, args: &Value) -> Result<Valu
         let (rows, n) = store::list_prospects(
             &state.db,
             c.workspace,
-            &store::ProspectFilter { plan_id, min_value: 0, search: query.clone(), limit, offset },
+            &store::ProspectFilter { plan_id, min_value: 0, search: query.clone(), limit, offset, added_first: false },
         )
         .await?;
         total += n;
@@ -417,7 +417,7 @@ async fn search_results(state: &App, c: &McpCaller, args: &Value) -> Result<Valu
     }
     if kind.is_none() || kind == Some(store::PlanKind::Artifacts) {
         let (rows, n) =
-            store::list_artifacts(&state.db, c.workspace, &store::ArtifactFilter { plan_id, search: query.clone(), limit, offset }).await?;
+            store::list_artifacts(&state.db, c.workspace, &store::ArtifactFilter { plan_id, search: query.clone(), limit, offset, added_first: false }).await?;
         total += n;
         // A row's columns come from its own plan.
         let mut schemas: std::collections::HashMap<i64, Vec<crate::artifact::FieldSpec>> = std::collections::HashMap::new();
@@ -530,7 +530,7 @@ fn enc(s: &str) -> String {
 
 /// A draft as the user sends it, with the same handover links the draft
 /// dialog's buttons use (Gmail and Outlook compose, the LinkedIn profile).
-fn draft_view(o: &store::OutreachRow) -> Value {
+pub(crate) fn draft_view(o: &store::OutreachRow) -> Value {
     let body = if o.footer.trim().is_empty() { o.body.trim_end().to_string() } else { format!("{}\n\n{}", o.body.trim_end(), o.footer.trim_end()) };
     let to = if o.recipient_email.trim().is_empty() { String::new() } else { format!("&to={}", enc(o.recipient_email.trim())) };
     let gmail = format!("https://mail.google.com/mail/?view=cm&fs=1{to}&su={}&body={}", enc(&o.subject), enc(&body));

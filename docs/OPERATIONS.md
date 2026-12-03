@@ -157,7 +157,7 @@ from a table keyed by model family; anything from an unknown family shows
 "price unknown". A **Model providers** card underneath shows which keys are
 present.
 
-Providers: `gemini`, `anthropic`, `openai`, `deepseek`, `groq`, `mistral`,
+Providers: `gemini`, `anthropic`, `openai`, `deepseek`, `groq`, `mistral`, `openrouter`,
 `xai`. Each needs `<PROVIDER>_API_KEY` in Secrets Manager and takes an optional
 `<PROVIDER>_BASE_URL` for a proxy or a regional endpoint. The admin pushes them
 to the app VM and to worker VMs on Deploy.

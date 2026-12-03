@@ -32,9 +32,11 @@ pub const MAX_BODY: usize = 8000;
 /// Deliberately not the plan drafter's model: a plan and a cold email want
 /// different things, and borrowing one silently made outreach whatever the
 /// plans happened to use.
-pub async fn model(db: &crate::store::Db) -> Option<String> {
+pub async fn model(db: &crate::store::Db, account_id: i64) -> Option<String> {
+    // The workspace's own first (admin → Users → Models), then everyone's.
+    let own = crate::store::account_stage_models(db, account_id).await.remove("outreach");
     let set = crate::store::get_setting(db, "model_outreach").await.ok().flatten();
-    if let Some(m) = [set, crate::agent::stage_model("outreach")]
+    if let Some(m) = [own, set, crate::agent::stage_model("outreach")]
         .into_iter()
         .flatten()
         .map(|m| m.trim().to_string())
@@ -162,6 +164,22 @@ pub fn linkedin_url(text: &str) -> Option<String> {
         })
 }
 
+/// A prospect's LinkedIn: its own field, else a profile link (`/in/…`) that
+/// landed in its website or notes, as scraped rows sometimes have it.
+pub fn prospect_linkedin(p: &crate::store::ProspectRow) -> Option<String> {
+    linkedin_url(&p.linkedin).or_else(|| [&p.website, &p.notes].into_iter().filter_map(|t| linkedin_url(t)).find(|u| u.contains("/in/")))
+}
+
+/// A custom row's LinkedIn: what its columns hold, else the page it was found
+/// on when that page is itself a profile.
+pub fn record_linkedin(a: &crate::store::ArtifactRow, cols: &[crate::artifact::FieldSpec]) -> Option<String> {
+    let found = recipient_from_record(&a.title, &a.fields, cols).linkedin;
+    if !found.is_empty() {
+        return Some(found);
+    }
+    linkedin_url(&a.url).filter(|u| u.contains("/in/"))
+}
+
 /// Who a custom-schema row is, for a draft: its columns read by what they are
 /// called. An "Email"-like column (else any value that is an address) fills
 /// the To; a contact/owner/name column the name; a company/business-like one
@@ -209,7 +227,13 @@ pub fn recipient_from_record(title: &str, fields: &Value, cols: &[crate::artifac
     if to.email.is_empty() {
         to.email = cols.iter().find_map(|f| find_email(&value(&f.key))).unwrap_or_default();
     }
-    to.linkedin = cols.iter().find_map(|f| linkedin_url(&value(&f.key))).unwrap_or_default();
+    // A profile link in a shown column, else anywhere in the row (a column
+    // since hidden or renamed still holds it).
+    to.linkedin = cols
+        .iter()
+        .find_map(|f| linkedin_url(&value(&f.key)))
+        .or_else(|| fields.as_object().and_then(|o| o.values().filter_map(Value::as_str).find_map(linkedin_url)))
+        .unwrap_or_default();
     if to.company.is_empty() && to.name.is_empty() {
         to.company = title.trim().chars().take(200).collect();
     }

@@ -103,6 +103,7 @@ fn fixtures() -> Vec<Fixture> {
         chat(&super::groq::Groq, "GROQ_BASE_URL"),
         chat(&super::mistral::Mistral, "MISTRAL_BASE_URL"),
         chat(&super::xai::XAi, "XAI_BASE_URL"),
+        chat(&super::openrouter::OpenRouter, "OPENROUTER_BASE_URL"),
     ]
 }
 
@@ -178,7 +179,8 @@ async fn every_adapter_honours_the_contract() {
 
     for f in fixtures() {
         let who = f.provider.id();
-        let model = f.provider.models().first().expect("a catalogue").id.clone();
+        // A provider with a live-only catalogue (OpenRouter) lists nothing in code.
+        let model = f.provider.models().first().map(|m| m.id.clone()).unwrap_or_else(|| "vendor/model".to_string());
         std::env::set_var(f.provider.key_setting(), "test-key");
         let stand = stand_in(f.base_setting).await;
         assert!(f.provider.configured(), "{who}: a key that is set must read as configured");

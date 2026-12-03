@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { api, can, EFFORTS, Plan } from '../api'
 import { useAuth } from '../auth'
-import { PlanAskOptions, usePlanAsk } from '../components/PlanAskOptions'
+import { MustHaveChips, PlanAskOptions, usePlanAsk } from '../components/PlanAskOptions'
 import { BuildingPhrase, useBuildingPhrase, useToast } from '../components/ui'
 
 /**
@@ -35,25 +35,42 @@ export default function PlanNew() {
   /// a minute. The box keeps its rainbow border for that whole minute — the
   /// wait belongs to the thing that started it — and only then hands over to
   /// the plan's own page.
+  // The build in flight: Stop marks it and deletes its plan (as on Home).
+  const flight = useRef<{ stopped: boolean; planId: number | null } | null>(null)
+  const drop = (id: number) => api.del(`/api/plans/${id}`).catch(() => {})
+  const stop = () => {
+    const f = flight.current
+    if (!f || f.stopped) return
+    f.stopped = true
+    if (f.planId) drop(f.planId)
+    setBusy(false)
+    toast('Stopped')
+  }
   const create = async (e?: React.FormEvent) => {
     e?.preventDefault()
     if (!brief.trim() || busy) return
     setBusy(true)
+    const f = { stopped: false, planId: null as number | null }
+    flight.current = f
     try {
       const plan = await api.post<Plan>('/api/plans', ask.body(brief.trim()))
+      f.planId = plan.PlanId
+      if (f.stopped) return void drop(plan.PlanId)
       // Wait for the agent to finish writing the search. Three minutes is far
       // past the agent's own timeout; it only fires if the server went away.
       for (let n = 0; n < 90; n++) {
+        if (f.stopped) return
         const p = await api.get<Plan>(`/api/plans/${plan.PlanId}`)
+        if (f.stopped) return
         if (p.Status === 'failed') throw new Error("That search couldn't be built. Try describing it a different way.")
         if (p.Status !== 'drafting') break
         await new Promise((r) => setTimeout(r, 2000))
       }
       nav(`/app/plans/${plan.PlanId}`, { state: { welcome: true } })
     } catch (e: any) {
-      toast(e.message || 'Could not create that plan', true)
+      if (!f.stopped) toast(e.message || 'Could not create that plan', true)
     } finally {
-      setBusy(false)
+      if (!f.stopped) setBusy(false)
     }
   }
   const onKey = (e: React.KeyboardEvent) => {
@@ -85,11 +102,19 @@ export default function PlanNew() {
           onChange={(e) => setBrief(e.target.value)}
           onKeyDown={onKey}
         />
+        <MustHaveChips ask={ask} brief={brief} disabled={busy} />
         <div className="ask-actions">
           <span className="muted sm">{note ? <BuildingPhrase text={note} /> : 'Enter to create · Shift+Enter for a new line'}</span>
-          <button className="btn primary lg" type="submit" disabled={!brief.trim() || busy || !agentReady}>
-            {busy ? note : 'Create search plan'}
-          </button>
+          <div className="row" style={{ gap: '0.5rem' }}>
+            {busy && (
+              <button className="btn" type="button" onClick={stop}>
+                ■ Stop
+              </button>
+            )}
+            <button className="btn primary" type="submit" disabled={!brief.trim() || busy || !agentReady}>
+              {busy ? note : 'Create search plan'}
+            </button>
+          </div>
         </div>
         <PlanAskOptions ask={ask} />
       </form>

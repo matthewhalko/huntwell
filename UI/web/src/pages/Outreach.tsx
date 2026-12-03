@@ -16,7 +16,7 @@ import {
 } from '../api'
 import { useAuth } from '../auth'
 import Grid, { useNarrow } from '../components/Grid'
-import { CopyHover, Empty, Field, Loading, Modal, useConfirm, useToast } from '../components/ui'
+import { capFirst, CopyHover, Empty, Field, Loading, Modal, useConfirm, useToast } from '../components/ui'
 import { CopyIcon, GmailIcon, LinkedInIcon, OutlookIcon } from '../components/icons'
 import { useLoadView } from '../components/Skeleton'
 
@@ -473,7 +473,7 @@ function ChromeQueue({ o, write, onChange }: { o: Draft; write: boolean; onChang
       <span className="outreach-queue-label">
         {state ? (
           <>
-            <span className={'badge ' + (o.sent_at ? 'ok' : 'info')}>{state}</span>
+            <span className={'badge ' + (o.sent_at ? 'ok' : 'info')}>{capFirst(state)}</span>
             {o.sent_at && <span className="muted sm"> {fmtDate(o.sent_at)}</span>}
           </>
         ) : (

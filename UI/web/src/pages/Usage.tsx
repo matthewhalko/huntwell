@@ -138,7 +138,6 @@ export default function Usage() {
       <div className="page-head">
         <div>
           <h1>Usage &amp; activity</h1>
-          <div className="sub">Prepaid credits, live token spend, and what your search plans have found.</div>
         </div>
       </div>
 
@@ -147,7 +146,7 @@ export default function Usage() {
           <h3 style={{ margin: 0 }}>{needCard && !billing?.has_card ? 'Add a card to start hunting' : 'Buy credits to start hunting'}</h3>
           <p className="muted" style={{ margin: '0.35rem 0 0' }}>
             {needCard && !billing?.has_card
-              ? 'Executions cost money, so we need a payment method and prepaid credits before the first one.'
+              ? 'Runs cost money, so we need a payment method and prepaid credits before the first one.'
               : 'A card is on file, but there are no prepaid credits left. Buy some below — a run cannot spend past what you have purchased.'}
             {parkedIcp && ' Your search is saved — we will take you back to it.'}
           </p>
@@ -269,7 +268,7 @@ export default function Usage() {
         <div className="card" style={{ marginBottom: '1.4rem' }}>
           <div className="row between" style={{ marginBottom: '0.55rem', gap: '0.6rem', flexWrap: 'wrap' }}>
             <div className="row" style={{ gap: '0.7rem' }}>
-              <h3 style={{ margin: 0 }}>{chartUnit === 'usd' ? 'Dollars per execution' : 'Tokens per execution'}</h3>
+              <h3 style={{ margin: 0 }}>{chartUnit === 'usd' ? 'Dollars per run' : 'Tokens per run'}</h3>
               <div className="seg small" role="group" aria-label="Chart units">
                 <button type="button" className={chartUnit === 'tokens' ? 'active' : ''} onClick={() => setChartUnit('tokens')}>
                   Tokens
@@ -298,7 +297,7 @@ export default function Usage() {
                     setLookbackText(String(n))
                   }}
                 />
-                executions
+                runs
               </label>
             </div>
             <span className="muted">
@@ -336,7 +335,7 @@ export default function Usage() {
       <div className="two">
         <div className="card">
           <div className="row between">
-            <h3 style={{ margin: 0 }}>Recent executions</h3>
+            <h3 style={{ margin: 0 }}>Recent runs</h3>
             <Link to="/app/executions">All →</Link>
           </div>
           {data?.recent_executions.length ? (
@@ -369,10 +368,7 @@ export default function Usage() {
           )}
         </div>
         <div className="card">
-          <div className="row between">
-            <h3 style={{ margin: 0 }}>Latest artifacts</h3>
-            <Link to="/app/prospects">All →</Link>
-          </div>
+          <h3 style={{ margin: 0 }}>Latest artifacts</h3>
           {data?.latest_prospects.length ? (
             <table style={{ marginTop: '0.6rem' }}>
               <tbody>

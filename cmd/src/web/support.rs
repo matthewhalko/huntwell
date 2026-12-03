@@ -137,9 +137,11 @@ async fn view(state: &App, c: &SupportConversation) -> Result<Value, ApiError> {
 
 #[derive(Deserialize)]
 pub struct MineQuery {
-    /// The bubble is open, so everything in it has been seen.
+    /// The bubble is open, so everything in it has been seen. Read as text
+    /// (`true` or `1`): as a `bool`, `?open=1` refused the whole request, and
+    /// an open chat then never received a reply.
     #[serde(default)]
-    open: bool,
+    open: String,
     /// An earlier chat of theirs; none for the current one.
     #[serde(default)]
     id: Option<i64>,
@@ -154,7 +156,7 @@ async fn mine(State(state): State<App>, AuthUser(me): AuthUser, Query(q): Query<
         return Ok(Json(json!({ "conversation": null })));
     };
     let v = view(&state, &c).await?;
-    if q.open {
+    if matches!(q.open.as_str(), "true" | "1") {
         store::support_customer_seen(&state.db, c.conversation_id).await?;
     }
     Ok(Json(json!({ "conversation": v })))

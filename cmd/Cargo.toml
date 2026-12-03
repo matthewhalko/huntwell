@@ -82,6 +82,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 unicode-normalization = "0.1.25"
 wait-timeout = "0.2"
 async-nats = "0.50.0"
+hickory-resolver = "0.24"
 
 [profile.release]
 strip = true

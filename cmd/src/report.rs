@@ -76,11 +76,11 @@ pub fn print_page(r: &ReportRow) -> String {
                 .map(|(i, s)| {
                     let title = s.get("title").and_then(|v| v.as_str()).unwrap_or("");
                     let url = s.get("url").and_then(|v| v.as_str()).unwrap_or("");
-                    let label = if title.trim().is_empty() { url } else { title };
+                    let label = if title.trim().is_empty() { String::new() } else { format!("{} ", esc(title)) };
                     format!(
-                        "<li><span class=\"n\">[{}]</span> {} <a href=\"{}\">{}</a></li>",
+                        "<li><span class=\"n\">[{}]</span> {}<a href=\"{}\">{}</a></li>",
                         i + 1,
-                        esc(label),
+                        label,
                         esc(safe_url(url)),
                         esc(url)
                     )
@@ -105,60 +105,83 @@ pub fn print_page(r: &ReportRow) -> String {
 <title>{title}</title>
 <link href="https://fonts.googleapis.com/css2?family=Lato:wght@400;700;900&display=swap" rel="stylesheet">
 <style>
-:root{{--ink:#1d1c1d;--muted:#616061;--rule:#e0e0e0;--link:#1264a3}}
+:root{{--ink:#1d1c1d;--muted:#616061;--rule:#e6e5e6;--link:#1264a3;--code:#f4f4f6;--chrome:#3f0e40;--chrome-2:#350d36;
+  --grad:linear-gradient(120deg,#36c5f0,#2eb67d 38%,#ecb22e 66%,#e01e5a)}}
 *{{box-sizing:border-box}}
-body{{margin:0;background:#f8f8f8;color:var(--ink);
+body{{margin:0;min-height:100vh;color:var(--ink);
+  background:radial-gradient(120% 90% at 50% 0%,#4d1d4e,var(--chrome) 55%,var(--chrome-2)) fixed;
   font-family:'Lato',-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:15px;line-height:1.62}}
-.sheet{{max-width:46rem;margin:2rem auto;background:#fff;padding:3.2rem 3.6rem;
-  border:1px solid var(--rule);border-radius:10px}}
-.bar{{max-width:46rem;margin:0 auto;display:flex;justify-content:space-between;align-items:center;
-  padding:.9rem .2rem 0}}
-.bar button{{font:inherit;font-weight:700;background:#007a5a;color:#fff;border:0;border-radius:4px;
-  padding:.5rem 1rem;cursor:pointer}}
-.bar .back{{color:var(--muted);text-decoration:none;font-weight:700}}
-h1{{font-size:2rem;font-weight:900;letter-spacing:-.02em;line-height:1.15;margin:0 0 .3rem}}
-.sub{{color:var(--muted);font-size:.9rem;margin-bottom:2rem;padding-bottom:1rem;border-bottom:2px solid var(--ink)}}
-h2{{font-size:1.25rem;font-weight:900;letter-spacing:-.01em;margin:2rem 0 .6rem}}
-h3{{font-size:1.05rem;font-weight:700;margin:1.4rem 0 .4rem}}
-p,li{{margin:0 0 .85rem}}
+.star{{width:.82em;height:.82em;flex:none;margin-right:.08em}}
+.bar{{position:sticky;top:.75rem;z-index:2;width:min(52rem,calc(100% - 1.5rem));margin:.75rem auto 0;display:flex;align-items:center;
+  gap:.75rem;padding:.45rem .5rem .45rem 1rem;border-radius:14px;color:#fff;background:rgba(63,14,64,.72);
+  border:1px solid rgba(255,255,255,.14);box-shadow:0 18px 50px -20px rgba(0,0,0,.55);
+  backdrop-filter:blur(14px) saturate(1.4);-webkit-backdrop-filter:blur(14px) saturate(1.4)}}
+.bar .back{{flex:1;min-width:0;color:#fff;opacity:.8;text-decoration:none;font-weight:700;font-size:.92rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
+.bar .back:hover{{opacity:1}}
+.bar button{{font:inherit;font-weight:700;background:#007a5a;color:#fff;border:0;border-radius:9px;height:36px;padding:0 1rem;cursor:pointer}}
+.bar button:hover{{background:#00604a}}
+.sheet{{width:min(52rem,calc(100% - 2rem));margin:1.6rem auto 3rem;background:#fff;padding:3.4rem 4rem 2.6rem;border-radius:6px;
+  box-shadow:0 1px 2px rgba(0,0,0,.08),0 30px 80px -24px rgba(0,0,0,.55)}}
+.head{{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding-bottom:1.1rem;margin-bottom:2.2rem;border-bottom:1px solid var(--rule)}}
+.brand{{display:flex;align-items:center;gap:.3rem;font-size:1.45rem;font-weight:900;letter-spacing:-.03em}}
+.kind{{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.68rem;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}}
+h1{{font-size:2.15rem;font-weight:900;letter-spacing:-.025em;line-height:1.12;margin:0 0 .5rem}}
+.sub{{position:relative;color:var(--muted);font-size:.88rem;padding-bottom:1.1rem;margin-bottom:1.6rem}}
+.sub::after{{content:'';position:absolute;left:0;bottom:0;width:4.5rem;height:3px;border-radius:3px;background:var(--grad)}}
+h2{{font-size:1.25rem;font-weight:900;letter-spacing:-.01em;margin:1.8rem 0 .5rem}}
+h3{{font-size:1.05rem;font-weight:700;margin:1.3rem 0 .35rem}}
+p,li{{margin:0 0 .8rem}}
 ul,ol{{padding-left:1.3rem}}
 a{{color:var(--link)}}
 blockquote{{margin:1rem 0;padding:.2rem 0 .2rem 1rem;border-left:3px solid var(--rule);color:var(--muted)}}
-code{{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.88em;background:#f4f4f6;
-  padding:.1em .35em;border-radius:4px}}
-pre{{background:#f4f4f6;padding:.9rem 1.1rem;border-radius:8px;overflow-x:auto}}
+code{{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.88em;background:var(--code);padding:.1em .35em;border-radius:4px}}
+pre{{background:var(--code);padding:.9rem 1.1rem;border-radius:8px;overflow-x:auto}}
 pre code{{background:none;padding:0}}
 table{{width:100%;border-collapse:collapse;margin:1rem 0;font-size:.92em}}
 th,td{{text-align:left;padding:.45rem .6rem;border-bottom:1px solid var(--rule);vertical-align:top}}
 th{{font-size:.75rem;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}}
-.src-h{{margin-top:2.4rem;padding-top:1.2rem;border-top:1px solid var(--rule)}}
-.sources{{list-style:none;padding:0;font-size:.87rem;color:var(--muted)}}
-.sources li{{margin-bottom:.5rem;word-break:break-word}}
+.src-h{{margin-top:2.2rem;padding-top:1.2rem;border-top:1px solid var(--rule);font-size:1.05rem}}
+.sources{{list-style:none;padding:0;font-size:.84rem;color:var(--muted)}}
+.sources li{{margin-bottom:.45rem;word-break:break-word}}
 .sources .n{{font-weight:700;color:var(--ink)}}
+.foot{{margin-top:2.6rem;padding-top:1rem;border-top:1px solid var(--rule);font-size:.78rem;color:var(--muted)}}
+@media (max-width:640px){{.sheet{{width:calc(100% - 1.2rem);padding:1.8rem 1.3rem 1.6rem}} h1{{font-size:1.6rem}}}}
 /* The PDF path: the browser prints this. */
 @media print{{
-  body{{background:#fff;font-size:11pt}}
+  body{{background:#fff;font-size:10.5pt}}
   .bar{{display:none}}
-  .sheet{{max-width:none;margin:0;padding:0;border:0;border-radius:0}}
-  h1{{font-size:20pt}} h2{{font-size:13pt;page-break-after:avoid}} h3{{page-break-after:avoid}}
-  p,li,blockquote,table{{page-break-inside:avoid}}
+  .sheet{{width:auto;margin:0;padding:0;border-radius:0;box-shadow:none}}
+  .sub::after{{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+  /* Every page carries the brand in its corner; a closing line alone on a
+     last page is worse than none. */
+  .foot{{display:none}}
+  h1{{font-size:21pt}} h2,h3{{break-after:avoid}}
+  p,li,blockquote,tr{{break-inside:avoid}}
   a{{color:#000;text-decoration:none}}
   /* Print the destination of a link, since a reader cannot click paper. */
-  .sheet p a[href^="http"]::after{{content:" (" attr(href) ")";font-size:9pt;color:#555;word-break:break-all}}
-  @page{{margin:18mm 16mm}}
+  .sheet p a[href^="http"]::after{{content:" (" attr(href) ")";font-size:8.5pt;color:#555;word-break:break-all}}
 }}
+@page{{margin:16mm 16mm 18mm;
+  @bottom-left{{content:"◎  huntwell";font:700 8.5pt Lato,sans-serif;color:#9a999a}}
+  @bottom-right{{content:counter(page) " / " counter(pages);font:8.5pt Lato,sans-serif;color:#9a999a}}}}
 </style>
+<script src="/print.js" defer></script>
 </head>
 <body>
 <div class="bar">
-  <a class="back" href="/app/plans/{plan_id}">← back to the plan</a>
-  <button onclick="window.print()">Save as PDF</button>
+  <a class="back" href="/app/plans/{plan_id}">← {title}</a>
+  <button type="button" data-print>Save as PDF</button>
 </div>
 <article class="sheet">
+  <header class="head">
+    <div class="brand"><svg class="star" viewBox="4 4 56 56" aria-hidden="true"><defs><linearGradient id="hw-g" x1="0" y1=".2" x2="1" y2=".8"><stop offset="0" stop-color="#36c5f0"/><stop offset=".38" stop-color="#2eb67d"/><stop offset=".66" stop-color="#ecb22e"/><stop offset="1" stop-color="#e01e5a"/></linearGradient></defs><circle cx="32" cy="32" r="5" fill="url(#hw-g)"/><circle cx="32" cy="32" r="13.5" fill="none" stroke="url(#hw-g)" stroke-width="5"/><path d="M55.18 25.79A24 24 0 1 1 38.21 8.82" fill="none" stroke="url(#hw-g)" stroke-width="5" stroke-linecap="round"/></svg>huntwell</div>
+    <div class="kind">Research report</div>
+  </header>
   <h1>{title}</h1>
   <div class="sub">{subject} · {words} words · {generated}</div>
   {body}
   {sources_block}
+  <footer class="foot">Researched and written by Huntwell</footer>
 </article>
 </body>
 </html>"##,
@@ -213,11 +236,14 @@ mod tests {
         assert!(page.contains("Acme &quot;2026&quot; &amp; co"));
         assert!(page.contains("Acme &lt;Corp&gt;"));
         assert!(page.contains("@media print"));
-        assert!(page.contains("window.print()"));
+        // The button works through /print.js: the CSP blocks inline handlers.
+        assert!(page.contains("data-print") && page.contains(r#"<script src="/print.js""#));
+        assert!(!page.contains("onclick"));
         assert!(page.contains("https://example.com/a"));
         assert!(page.contains("<h2>Hello</h2>"));
-        // No app scripts or bundles — it must print the same anywhere.
-        assert!(!page.contains("<script src"));
+        // No app bundles — it must print the same anywhere; /print.js is the
+        // one script, and only the button needs it.
+        assert_eq!(page.matches("<script").count(), 1);
     }
 }
 

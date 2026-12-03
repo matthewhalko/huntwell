@@ -1,4 +1,5 @@
 import React from 'react'
+import { BrandMark } from './icons'
 
 /// The public site's "watch it work": a search typed into Huntwell, the
 /// browser going from page to page, and rows landing in the table as it reads
@@ -252,7 +253,7 @@ export default function LiveDemo() {
               </div>
               <div className="demo-page" key={`${scene}-${browsing ? pi : -1}`}>
                 {!browsing ? (
-                  <div className="demo-blank">✦</div>
+                  <div className="demo-blank"><BrandMark /></div>
                 ) : !loaded ? null : page.kind === 'search' ? (
                   [0, 1, 2, 3].map((n) => (
                     <div className="demo-hit" key={n} style={{ animationDelay: `${n * 90}ms` }}>

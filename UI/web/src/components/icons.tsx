@@ -69,6 +69,42 @@ export const SparkIcon = ({ size }: { size?: number }) => (
   </I>
 )
 
+export const DownloadIcon = ({ size }: { size?: number }) => (
+  <I size={size}>
+    <path d="M12 4v11" />
+    <path d="m7 10 5 5 5-5" />
+    <path d="M5 20h14" />
+  </I>
+)
+
+export const ExternalIcon = ({ size }: { size?: number }) => (
+  <I size={size}>
+    <path d="M14 4h6v6" />
+    <path d="M20 4 11 13" />
+    <path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />
+  </I>
+)
+
+export const CloseIcon = ({ size }: { size?: number }) => (
+  <I size={size}>
+    <path d="M6 6l12 12" />
+    <path d="M18 6 6 18" />
+  </I>
+)
+
+export const PlusIcon = ({ size }: { size?: number }) => (
+  <I size={size}>
+    <path d="M12 5v14" />
+    <path d="M5 12h14" />
+  </I>
+)
+
+export const MinusIcon = ({ size }: { size?: number }) => (
+  <I size={size}>
+    <path d="M5 12h14" />
+  </I>
+)
+
 export const SunIcon = ({ size }: { size?: number }) => (
   <I size={size}>
     <circle cx="12" cy="12" r="4" />
@@ -209,3 +245,28 @@ export function OutlookIcon({ size = 14 }: { size?: number }) {
   )
 }
 
+
+/// Huntwell's emblem: a target with its outer ring left open at the top right
+/// (a search still reaching out), in the brand gradient. An SVG, not
+/// gradient-clipped text, so it prints as drawn and is the same shape in every
+/// browser. Sized by the text around it (`.brand-mark`, 1em). The same paths
+/// are in `brand/*.html`, `extension/panel.html` and `content/common.js`.
+export function BrandMark({ className = '' }: { className?: string }) {
+  const id = React.useId()
+  const paint = `url(#${id})`
+  return (
+    <svg className={('brand-mark ' + className).trim()} viewBox="4 4 56 56" aria-hidden>
+      <defs>
+        <linearGradient id={id} x1="0" y1="0.2" x2="1" y2="0.8">
+          <stop offset="0" style={{ stopColor: 'var(--brand-sky)' }} />
+          <stop offset="0.38" style={{ stopColor: 'var(--brand-green)' }} />
+          <stop offset="0.66" style={{ stopColor: 'var(--brand-yellow)' }} />
+          <stop offset="1" style={{ stopColor: 'var(--brand-pink)' }} />
+        </linearGradient>
+      </defs>
+      <circle cx="32" cy="32" r="5" fill={paint} />
+      <circle cx="32" cy="32" r="13.5" fill="none" stroke={paint} strokeWidth="5" />
+      <path d="M55.18 25.79A24 24 0 1 1 38.21 8.82" fill="none" stroke={paint} strokeWidth="5" strokeLinecap="round" />
+    </svg>
+  )
+}

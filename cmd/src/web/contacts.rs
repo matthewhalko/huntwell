@@ -28,6 +28,7 @@ pub fn routes() -> Router<App> {
         .route("/contacts", get(list).post(create))
         .route("/contacts/import", post(import))
         .route("/contacts/lookup", post(lookup))
+        .route("/contacts/stages", put(set_stages))
         .route("/contacts/{id}", get(detail).put(update).delete(remove))
         .route("/contacts/{id}/stage", put(set_stage))
         .route("/contacts/{id}/activity", post(log_activity))
@@ -53,11 +54,32 @@ async fn writer(state: &App, acc: &store::Account) -> Result<(), ApiError> {
     require_cap(state, acc, store::CAP_PLANS).await
 }
 
-fn meta() -> Value {
+async fn meta(state: &App, acc: &store::Account) -> Value {
     json!({
-        "stages": store::CONTACT_STAGES.iter().map(|(id, label)| json!({ "id": id, "label": label })).collect::<Vec<_>>(),
+        "stages": store::contact_stages(&state.db, acc.tenant()).await,
+        "tones": store::STAGE_TONES,
+        "max_stages": store::CONTACT_STAGES_MAX,
         "kinds": store::ACTIVITY_KINDS.iter().map(|(id, label)| json!({ "id": id, "label": label })).collect::<Vec<_>>(),
     })
+}
+
+#[derive(Deserialize)]
+struct StagesBody {
+    stages: Vec<store::ContactStage>,
+}
+
+/// The workspace's own pipeline: rename, recolour, reorder, add, remove.
+/// People at a removed stage move to the first one.
+async fn set_stages(State(state): State<App>, AuthUser(acc): AuthUser, Json(b): Json<StagesBody>) -> Result<Json<Value>, ApiError> {
+    writer(&state, &acc).await?;
+    let current = store::contact_stages(&state.db, acc.tenant()).await;
+    let stages = store::clean_contact_stages(&b.stages, &current).map_err(bad_request)?;
+    let moved = store::set_contact_stages(&state.db, acc.tenant(), &stages).await?;
+    Ok(Json(json!({
+        "stages": stages,
+        "moved": moved,
+        "counts": store::contact_stage_counts(&state.db, acc.tenant()).await?,
+    })))
 }
 
 #[derive(Deserialize, Default)]
@@ -71,7 +93,7 @@ async fn list(State(state): State<App>, AuthUser(acc): AuthUser, Query(f): Query
     crm_on(&state, &acc).await?;
     let contacts = store::list_contacts(&state.db, acc.tenant(), &f.q, f.stage.trim(), 5000).await?;
     let counts = store::contact_stage_counts(&state.db, acc.tenant()).await?;
-    let mut v = meta();
+    let mut v = meta(&state, &acc).await;
     v["contacts"] = json!(contacts);
     v["counts"] = json!(counts);
     Ok(Json(v))
@@ -81,7 +103,7 @@ async fn detail(State(state): State<App>, AuthUser(acc): AuthUser, Path(id): Pat
     crm_on(&state, &acc).await?;
     let c = store::get_contact(&state.db, acc.tenant(), id).await?.ok_or_else(|| not_found("contact not found"))?;
     let activity = store::list_contact_activity(&state.db, acc.tenant(), id).await?;
-    let mut v = meta();
+    let mut v = meta(&state, &acc).await;
     v["contact"] = json!(c);
     v["activity"] = json!(activity);
     Ok(Json(v))
@@ -89,14 +111,14 @@ async fn detail(State(state): State<App>, AuthUser(acc): AuthUser, Path(id): Pat
 
 async fn create(State(state): State<App>, AuthUser(acc): AuthUser, Json(f): Json<ContactFields>) -> Result<Json<Value>, ApiError> {
     writer(&state, &acc).await?;
-    let f = f.clean().map_err(bad_request)?;
+    let f = f.clean(&store::contact_stages(&state.db, acc.tenant()).await).map_err(bad_request)?;
     let id = store::create_contact(&state.db, acc.tenant(), acc.account_id, &f).await?;
     Ok(Json(json!({ "contact_id": id })))
 }
 
 async fn update(State(state): State<App>, AuthUser(acc): AuthUser, Path(id): Path<i64>, Json(f): Json<ContactFields>) -> Result<Json<Value>, ApiError> {
     writer(&state, &acc).await?;
-    let f = f.clean().map_err(bad_request)?;
+    let f = f.clean(&store::contact_stages(&state.db, acc.tenant()).await).map_err(bad_request)?;
     if !store::update_contact(&state.db, acc.tenant(), id, &f).await? {
         return Err(not_found("contact not found"));
     }
@@ -110,7 +132,7 @@ struct StageBody {
 
 async fn set_stage(State(state): State<App>, AuthUser(acc): AuthUser, Path(id): Path<i64>, Json(b): Json<StageBody>) -> Result<Json<Value>, ApiError> {
     writer(&state, &acc).await?;
-    if !store::CONTACT_STAGES.iter().any(|(s, _)| *s == b.stage) {
+    if !store::contact_stages(&state.db, acc.tenant()).await.iter().any(|s| s.id == b.stage) {
         return Err(bad_request("unknown stage"));
     }
     if !store::set_contact_stage(&state.db, acc.tenant(), id, &b.stage).await? {
@@ -200,7 +222,8 @@ fn fields_of(c: &Contact) -> ContactFields {
         linkedin: c.linkedin.clone(),
         location: c.location.clone(),
         notes: notes.join("\n"),
-        stage: "lead".into(),
+        // The workspace's first stage: `clean` fills it in.
+        stage: String::new(),
         follow_up_on: None,
     }
 }
@@ -242,11 +265,12 @@ async fn import(State(state): State<App>, AuthUser(acc): AuthUser, Json(b): Json
     if rows.is_empty() {
         return Err(bad_request("there are no results to import"));
     }
+    let stages = store::contact_stages(&state.db, ws).await;
     let (mut created, mut linked, mut already, mut skipped) = (0, 0, 0, 0);
     let mut last = None;
     for (kind, row_id, plan_id, plan_name, c) in &rows {
         // A result with nothing to call it by is not a contact.
-        let Ok(f) = fields_of(c).clean() else {
+        let Ok(f) = fields_of(c).clean(&stages) else {
             skipped += 1;
             continue;
         };
@@ -325,15 +349,51 @@ mod tests {
             ],
             ..Default::default()
         };
-        let f = fields_of(&c).clean().unwrap();
+        let f = fields_of(&c).clean(&store::default_contact_stages()).unwrap();
         assert_eq!(f.notes, "Chairs: 6\nFound on: https://dir.example/bright");
         assert_eq!(f.stage, "lead");
     }
 
     #[test]
     fn a_contact_needs_something_to_call_it_by() {
-        assert!(ContactFields::default().clean().is_err());
-        let f = ContactFields { email: " Ana@Example.COM ".into(), stage: "bogus".into(), ..Default::default() }.clean().unwrap();
+        let stages = store::default_contact_stages();
+        assert!(ContactFields::default().clean(&stages).is_err());
+        let f = ContactFields { email: " Ana@Example.COM ".into(), stage: "bogus".into(), ..Default::default() }.clean(&stages).unwrap();
         assert_eq!((f.email.as_str(), f.stage.as_str()), ("ana@example.com", "lead"));
+        // A workspace with its own pipeline: its first stage, and its own ids count.
+        let own = vec![
+            store::ContactStage { id: "new".into(), label: "New".into(), tone: String::new() },
+            store::ContactStage { id: "demo".into(), label: "Demo booked".into(), tone: "ok".into() },
+        ];
+        let f = ContactFields { name: "Ana".into(), stage: "lead".into(), ..Default::default() }.clean(&own).unwrap();
+        assert_eq!(f.stage, "new");
+        let f = ContactFields { name: "Ana".into(), stage: "demo".into(), ..Default::default() }.clean(&own).unwrap();
+        assert_eq!(f.stage, "demo");
+    }
+
+    #[test]
+    fn a_workspace_can_make_the_stages_its_own() {
+        let s = |id: &str, label: &str, tone: &str| store::ContactStage { id: id.into(), label: label.into(), tone: tone.into() };
+        let current = store::default_contact_stages();
+        // Renamed, reordered, one removed, two added; a made-up id and colour are not trusted.
+        let got = store::clean_contact_stages(
+            &[s("contacted", "  Reached   out ", "info"), s("lead", "Prospect", "purple"), s("customer", "Lead", ""), s("", "Demo booked!", "ok"), s("lost", "Demo booked 2", "bad")],
+            &current[..4],
+        )
+        .unwrap();
+        let ids: Vec<&str> = got.iter().map(|x| x.id.as_str()).collect();
+        // "Lead" is the renamed customer stage and keeps that id; `lost` was not
+        // this workspace's, so it is new and named for its label.
+        assert_eq!(ids, ["contacted", "lead", "customer", "demobooked", "demobooked2"]);
+        assert_eq!(got[0].label, "Reached out");
+        assert_eq!(got[1].tone, "");
+        // A new stage never takes an id still in use.
+        let got = store::clean_contact_stages(&[s("lead", "Prospect", ""), s("", "Lead", "")], &current).unwrap();
+        assert_eq!(got[1].id, "lead2");
+        assert!(store::clean_contact_stages(&[], &current).is_err());
+        assert!(store::clean_contact_stages(&[s("lead", " ", "")], &current).is_err());
+        assert!(store::clean_contact_stages(&[s("lead", "Lead", ""), s("", "lead", "")], &current).is_err());
+        let many: Vec<_> = (0..13).map(|i| s("", &format!("Stage {i}"), "")).collect();
+        assert!(store::clean_contact_stages(&many, &current).is_err());
     }
 }

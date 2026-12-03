@@ -4,16 +4,22 @@ import { useAuth } from '../auth'
 import { Empty, Loading, useConfirm, useToast } from './ui'
 import { SearchIcon } from './icons'
 import { useLoadView } from './Skeleton'
+import { ReportViewer } from './ReportViewer'
+import { DownloadIcon } from './icons'
 
 // A report plan's result: one document. The server renders the Markdown (raw
 // HTML escaped there, so this is safe to inject) and also serves a
-// self-contained print page — which is how a PDF is produced.
-export function ReportView({ planId }: { planId: number }) {
+// self-contained print page. "View & save PDF" opens it as a sheet of paper
+// over the blurred app (ReportViewer), which prints to a PDF.
+export function ReportView({ planId, openViewer = false }: { planId: number; openViewer?: boolean }) {
   const { me } = useAuth()
   const write = can(me, 'plans')
   const [rows, setRows] = useState<Report[] | null>(null)
   const [html, setHtml] = useState('')
   const [openId, setOpenId] = useState<number | null>(null)
+  const [viewing, setViewing] = useState(false)
+  // `openViewer`: open the newest report in the viewer as soon as it loads.
+  const [autoOpen, setAutoOpen] = useState(openViewer)
   const toast = useToast()
   const confirm = useConfirm()
 
@@ -34,6 +40,13 @@ export function ReportView({ planId }: { planId: number }) {
     if (openId === null) return
     api.get<{ html: string }>(`/api/reports/${openId}`).then((r) => setHtml(r.html)).catch(() => setHtml(''))
   }, [openId])
+
+  useEffect(() => {
+    if (autoOpen && html) {
+      setViewing(true)
+      setAutoOpen(false)
+    }
+  }, [autoOpen, html])
 
   const remove = async (id: number) => {
     if (!(await confirm({ title: 'Delete this report?', body: 'The document is removed. This cannot be undone.', confirm: 'Delete report' }))) return
@@ -76,9 +89,9 @@ export function ReportView({ planId }: { planId: number }) {
             </div>
           </div>
           <div className="row">
-            <a className="btn primary" href={`/api/reports/${open.report_id}/print`} target="_blank" rel="noreferrer">
-              Print / Save as PDF
-            </a>
+            <button className="btn primary" onClick={() => setViewing(true)} disabled={!html}>
+              <DownloadIcon /> View &amp; save PDF
+            </button>
             {write && (
               <button className="btn danger sm" onClick={() => remove(open.report_id)}>
                 Delete
@@ -106,6 +119,7 @@ export function ReportView({ planId }: { planId: number }) {
           </>
         )}
       </div>
+      {viewing && html && <ReportViewer report={open} html={html} onClose={() => setViewing(false)} />}
     </div>
   )
 }

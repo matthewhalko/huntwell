@@ -36,3 +36,11 @@ CREATE TABLE IF NOT EXISTS public.waitlist (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS waitlist_token_idx ON public.waitlist (invite_token_hash) WHERE invite_token_hash IS NOT NULL;
 CREATE INDEX IF NOT EXISTS waitlist_status_idx ON public.waitlist (status, created_at DESC);
+
+-- Free credit promised with an invitation (admin → Users → Waitlist & invites):
+-- granted once, a minute after the address has a verified account, so the
+-- person can try Huntwell without a card. 0 = none.
+ALTER TABLE public.waitlist ADD COLUMN IF NOT EXISTS signup_credit_micros bigint NOT NULL DEFAULT 0;
+-- When it was granted; set once, and the grant's `payment_ref` is the row's id,
+-- so it can never be given twice.
+ALTER TABLE public.waitlist ADD COLUMN IF NOT EXISTS signup_credit_applied_at timestamptz;

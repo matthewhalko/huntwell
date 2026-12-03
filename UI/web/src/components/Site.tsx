@@ -1,4 +1,5 @@
 import React from 'react'
+import { BrandMark } from './icons'
 import { Link, NavLink, useLocation } from 'react-router-dom'
 import { ThemeToggle } from '../theme'
 import { useAuth } from '../auth'
@@ -77,9 +78,7 @@ export function useCta(): { to: string; label: string } {
 function Brand() {
   return (
     <Link to="/" className="brand" aria-label="Huntwell home" style={{ color: 'var(--text)', padding: 0, textDecoration: 'none' }}>
-      <span className="grad-text" aria-hidden>
-        ✦
-      </span>
+      <BrandMark />
       <span className="word">huntwell</span>
     </Link>
   )
@@ -155,9 +154,7 @@ export function SiteFooter() {
       <div className="foot-cols">
         <div className="foot-brand">
           <div className="brand" style={{ color: 'var(--text)', padding: 0 }}>
-            <span className="grad-text" aria-hidden>
-              ✦
-            </span>
+            <BrandMark />
             <span className="word">huntwell</span>
           </div>
           <p>Describe what you are searching for, and we will find it.</p>

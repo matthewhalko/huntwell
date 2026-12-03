@@ -1,14 +1,16 @@
-import React, { useEffect, useState } from 'react'
+import { StoppedEarly } from '../components/StoppedEarly'
+import React, { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { ago, api, can, FieldSpec, fmtDate, fmtTokens, Plan, Run, scheduleLabel, fmtDuration } from '../api'
-import { useAuth } from '../auth'
+import { ago, api, can, FieldSpec, fmtDate, fmtTokens, Plan, Run, scheduleLabel, fmtDuration, DEFAULT_TOKEN_LIMIT } from '../api'
+import { useAdvanced, useAuth } from '../auth'
 import { Badge, Empty, Loading, Modal, ModalBackdrop, Spinner, StatusBadge, useConfirm, useToast } from '../components/ui'
 import { PageSkeleton, useLoadView } from '../components/Skeleton'
-import { CheckIcon, ClockIcon } from '../components/icons'
+import { CheckIcon, ClockIcon, SearchIcon } from '../components/icons'
 import { SearchSeeds } from '../components/SearchSeeds'
 import { ArtifactTable } from '../components/ArtifactTable'
 import { KnowledgeGraph } from '../components/KnowledgeGraph'
 import { ReportView } from '../components/ReportView'
+import { MustHave } from '../components/MustHave'
 import { AssetGrid } from '../components/AssetGrid'
 import { PlanSettings } from './PlanSettings'
 import { SlackSettings } from '../components/SlackSettings'
@@ -26,7 +28,19 @@ export function parseSchema(json: string): FieldSpec[] {
   }
 }
 
-type Tab = 'overview' | 'results' | 'graph' | 'trail' | 'edit'
+/// Results is the page. History, Graph and Trail are tabs in advanced mode
+/// only; basic mode has no tab bar at all: Edit and the run history open from
+/// the "…" menu (history as a dialog).
+type Tab = 'results' | 'history' | 'graph' | 'trail' | 'edit'
+
+/// What this kind of plan finds, for "42 people found".
+function noun(kind: Plan['Kind'], n: number): string {
+  const one = n === 1
+  if (kind === 'report') return one ? 'report' : 'reports'
+  if (kind === 'assets') return one ? 'file' : 'files'
+  if (kind === 'artifacts') return one ? 'result' : 'results'
+  return one ? 'person' : 'people'
+}
 
 export default function PlanDetail() {
   const { me } = useAuth()
@@ -38,15 +52,24 @@ export default function PlanDetail() {
   const [plan, setPlan] = useState<Plan | null>(null)
   const [runs, setRuns] = useState<Run[]>([])
   const loc = useLocation()
-  const locState = (loc.state || {}) as { tab?: Tab; welcome?: boolean }
-  const [tab, setTab] = useState<Tab>(locState.tab === 'edit' && !write ? 'overview' : locState.tab || 'overview')
+  const locState = (loc.state || {}) as { tab?: Tab | 'overview'; welcome?: boolean; view?: boolean }
+  // Arrived from a report plan's row: open the document straight away, once.
+  const [viewReport] = useState(!!locState.view)
+  // 'overview' is what links from before the page was one screen still say.
+  const [tab, setTab] = useState<Tab>(!locState.tab || locState.tab === 'overview' || (locState.tab === 'edit' && !write) ? 'results' : locState.tab)
+  // Basic mode's run history: a dialog, so the page stays one screen.
+  const [historyOpen, setHistoryOpen] = useState(false)
   // 'first' is the just-created welcome; 'run' is the header button. Same
   // dialog, different copy, so the first visit makes Run now the obvious next
   // step rather than a control they have to notice.
   const [runModal, setRunModal] = useState<'first' | 'run' | null>(null)
+  // History, Graph and Trail are advanced mode's tabs; turning it off on one
+  // of them goes back to the results rather than leaving a tab with no button.
+  const advanced = useAdvanced()
   useEffect(() => {
-    if (!write && tab === 'edit') setTab('overview')
-  }, [write, tab])
+    if (!write && tab === 'edit') setTab('results')
+    if (!advanced && (tab === 'history' || tab === 'graph' || tab === 'trail')) setTab('results')
+  }, [write, tab, advanced])
 
   const load = async () => {
     try {
@@ -69,6 +92,19 @@ export default function PlanDetail() {
     )
     return () => clearInterval(t)
   }, [id, liveRun])
+  // While a run is going the plan's count moves with it (the first result is
+  // what turns "Nothing yet" into the table).
+  useEffect(() => {
+    if (!liveRun) return
+    const t = setInterval(() => api.get<Plan>(`/api/plans/${id}`).then(setPlan).catch(() => {}), 5000)
+    return () => clearInterval(t)
+  }, [liveRun, id])
+  // A run that just ended has changed what the plan holds: read the count again.
+  const wasLive = useRef(false)
+  useEffect(() => {
+    if (wasLive.current && !liveRun) api.get<Plan>(`/api/plans/${id}`).then(setPlan).catch(() => {})
+    wasLive.current = liveRun
+  }, [liveRun, id])
   // A plan still being written becomes a different page when it lands, so poll
   // the plan itself until it does.
   useEffect(() => {
@@ -84,6 +120,11 @@ export default function PlanDetail() {
     nav(loc.pathname, { replace: true, state: {} })
   }, [locState.welcome, plan?.Status, plan?.PlanId, loc.pathname, nav])
 
+  // Drop the flag so a refresh or Back is just the page, not the viewer again.
+  useEffect(() => {
+    if (locState.view) nav(loc.pathname, { replace: true, state: { tab: 'results' } })
+  }, [locState.view, loc.pathname, nav])
+
   const planView = useLoadView(plan !== null)
   if (!plan || planView !== 'ready') return planView === 'skeleton' ? <PageSkeleton kind="detail" /> : null
   const active = runs.find((r) => r.status === 'running' || r.status === 'queued')
@@ -93,7 +134,7 @@ export default function PlanDetail() {
       const saved = await api.put<Plan>(`/api/plans/${id}`, p)
       setPlan(saved)
       toast('Saved')
-      setTab('overview')
+      setTab('results')
     } catch (e: any) {
       toast(e.message, true)
     }
@@ -121,58 +162,76 @@ export default function PlanDetail() {
     }
   }
 
+  const count = plan.ResultCount || 0
+  // Never run and nothing found: say so, with the one thing to do about it.
+  const untouched = plan.Status === 'ready' && count === 0 && !runs.some((r) => r.status === 'succeeded')
+  const showHistory = () => (advanced ? setTab('history') : setHistoryOpen(true))
+  const tabs: Tab[] = ['results', 'history', 'graph', 'trail', ...(write ? (['edit'] as Tab[]) : [])]
+
   return (
     <>
       <div className="page-head plan-head">
         <div>
           <h1>{plan.Source}</h1>
-          <div className="row" style={{ marginTop: '0.4rem' }}>
-            {plan.ScheduleEnabled && (
-              <Badge kind="yellow">
-                <ClockIcon size={12} /> {scheduleLabel(plan)} · next {fmtDate(plan.NextRunAt)}
-              </Badge>
-            )}
-          </div>
+          {plan.Status === 'ready' && <PlanSummaryLine plan={plan} runs={runs} count={count} onHistory={showHistory} />}
         </div>
         <div className="row plan-actions">
           {active ? (
-            <Link to={`/app/executions/${active.execution_id}`} className="btn">
-              <StatusBadge status="running" /> Watch execution #{active.execution_id}
-            </Link>
+            // On the results the running card carries this button.
+            tab !== 'results' && (
+              <Link to={`/app/executions/${active.execution_id}`} className="btn">
+                <StatusBadge status="running" /> Watch it work
+              </Link>
+            )
           ) : write ? (
             <button className="btn primary" onClick={() => setRunModal('run')} disabled={plan.Status !== 'ready'}>
               ▶ Run now
             </button>
           ) : null}
-          {write && (
-            <button className="btn" onClick={() => setTab('edit')}>
-              Edit
-            </button>
-          )}
-          {write && (
-            <button className="btn danger" type="button" onClick={remove}>
-              Delete
-            </button>
-          )}
+          <MoreMenu
+            items={[
+              ...(write ? [{ label: 'Edit', onClick: () => setTab('edit') }] : []),
+              ...(runs.length ? [{ label: 'Run history', onClick: showHistory }] : []),
+              // Every result the plan holds, as a file. Tables only: a report
+              // saves as a PDF from its viewer, files download themselves.
+              ...(count > 0 && (plan.Kind === 'artifacts' || plan.Kind === 'prospects' || !plan.Kind)
+                ? [
+                    {
+                      label: 'Export CSV',
+                      onClick: () => window.location.assign(`/api/${plan.Kind === 'artifacts' ? 'artifacts' : 'prospects'}.csv?plan_id=${plan.PlanId}`),
+                    },
+                  ]
+                : []),
+              ...(write ? [{ label: 'Delete', onClick: remove, danger: true }] : []),
+            ]}
+          />
         </div>
       </div>
 
-      <div className="tabs">
-        {(['overview', 'results', 'graph', 'trail', ...(write ? (['edit'] as Tab[]) : [])] as Tab[]).map((t) => (
-          <button key={t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>
-            {t[0].toUpperCase() + t.slice(1)}
+      {advanced ? (
+        <div className="tabs">
+          {tabs.map((t) => (
+            <button key={t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>
+              {t[0].toUpperCase() + t.slice(1)}
+            </button>
+          ))}
+        </div>
+      ) : (
+        tab !== 'results' && (
+          <button type="button" className="linkish plan-back" onClick={() => setTab('results')}>
+            ← Back to results
           </button>
-        ))}
-      </div>
+        )
+      )}
 
-      {tab === 'overview' && plan.Status === 'drafting' && (
+      {tab === 'results' && plan.Status === 'drafting' && (
         <div className="empty">
           <Spinner />
           <h2 style={{ marginTop: '1rem' }}>Building this search…</h2>
           <p className="muted">Working out where to look and what a good result looks like. This takes up to a minute.</p>
         </div>
       )}
-      {tab === 'overview' && plan.Status === 'failed' && (
+      {tab === 'results' && plan.Status === 'failed' && (
         <div className="card">
           <h3>This search couldn't be built</h3>
           <p className="muted" style={{ margin: '0.4rem 0 0.9rem' }}>
@@ -185,16 +244,35 @@ export default function PlanDetail() {
           )}
         </div>
       )}
-      {tab === 'overview' && plan.Status === 'ready' && <Overview runs={runs} />}
+      {tab === 'results' && active && <RunningCard run={active} kind={plan.Kind} />}
+      {tab === 'results' && !active && runs[0] && (
+        <StoppedEarly
+          run={runs[0]}
+          onLoosen={write ? () => setRunModal('run') : undefined}
+          onStarted={() => api.get<Run[]>(`/api/executions?plan_id=${id}&limit=50`).then(setRuns).catch(() => {})}
+        />
+      )}
+      {tab === 'results' && untouched && !active && (
+        <Empty title="Nothing yet" icon={<SearchIcon size={38} />}>
+          {write && (
+            <button className="btn primary lg" onClick={() => setRunModal('run')}>
+              ▶ Run now
+            </button>
+          )}
+        </Empty>
+      )}
+      {tab === 'history' && <RunsTab runs={runs} inPlan />}
       {tab === 'results' &&
+        plan.Status === 'ready' &&
+        !untouched &&
         (plan.Kind === 'artifacts' ? (
-          <ArtifactTable planId={plan.PlanId} />
+          <ArtifactTable planId={plan.PlanId} live={!!active} />
         ) : plan.Kind === 'report' ? (
-          <ReportView planId={plan.PlanId} />
+          <ReportView planId={plan.PlanId} openViewer={viewReport} />
         ) : plan.Kind === 'assets' ? (
           <AssetGrid planId={plan.PlanId} />
         ) : (
-          <ProspectTable planId={plan.PlanId} />
+          <ProspectTable planId={plan.PlanId} live={!!active} />
         ))}
       {tab === 'graph' && <KnowledgeGraph planId={plan.PlanId} live={!!active} />}
       {tab === 'trail' && <TrailTab planId={plan.PlanId} />}
@@ -202,43 +280,180 @@ export default function PlanDetail() {
         <PlanSettings
           key={plan.UpdatedAt || 'x'}
           plan={plan}
+          onRequire={setPlan}
           onSaved={(saved) => {
             setPlan(saved)
-            setTab('overview')
+            setTab('results')
           }}
         />
       )}
-      {tab === 'edit' && <PlanOutreachSettings planId={plan.PlanId} canWrite={write} />}
-      {tab === 'edit' && <SlackSettings planId={plan.PlanId} canWrite={write} />}
-      {tab === 'edit' && <PlanCrmSettings planId={plan.PlanId} canWrite={write} />}
+      {/* Outreach, Slack and CRM are advanced mode's: basic edits the search itself. */}
+      {tab === 'edit' && advanced && <PlanOutreachSettings planId={plan.PlanId} canWrite={write} />}
+      {tab === 'edit' && advanced && <SlackSettings planId={plan.PlanId} canWrite={write} />}
+      {tab === 'edit' && advanced && <PlanCrmSettings planId={plan.PlanId} canWrite={write} />}
 
-      {runModal && <RunModal plan={plan} first={runModal === 'first'} onClose={() => setRunModal(null)} />}
+      {historyOpen && (
+        <Modal title="Run history" onClose={() => setHistoryOpen(false)} className="history-dialog">
+          <RunsTab runs={runs} inPlan />
+        </Modal>
+      )}
+      {runModal && <RunModal
+          plan={plan}
+          first={runModal === 'first'}
+          onSaved={setPlan}
+          onStarted={() => {
+            setTab('results')
+            api.get<Run[]>(`/api/executions?plan_id=${id}&limit=50`).then(setRuns).catch(() => {})
+          }}
+          onClose={() => setRunModal(null)} />}
     </>
   )
 }
 
-/// Overview is what the plan has done. What it is — the description, the
-/// effort, the schedule — is on the Edit tab, where it can be changed rather
-/// than only read back.
-function Overview({ runs }: { runs: Run[] }) {
-  return <RunsTab runs={runs} inPlan />
+/// The line under a plan's name: how much it has found, how the last run
+/// went, when it next runs itself, and the way into its run history.
+function PlanSummaryLine({ plan, runs, count, onHistory }: { plan: Plan; runs: Run[]; count: number; onHistory: () => void }) {
+  const active = runs.some((r) => r.status === 'running' || r.status === 'queued')
+  const last = runs.find((r) => r.status !== 'running' && r.status !== 'queued')
+  const when = last ? ago(last.finished_at || last.started_at) : ''
+  const pills: React.ReactNode[] = []
+  if (count > 0 || last) pills.push(<Badge key="n" kind={count > 0 ? 'ok' : ''}>{`${count.toLocaleString()} ${noun(plan.Kind, count)} found`}</Badge>)
+  if (active)
+    pills.push(
+      <Badge key="r" kind="info" pulse>
+        Running now
+      </Badge>,
+    )
+  else if (last)
+    pills.push(
+      last.status === 'failed' ? (
+        <Badge key="l" kind="bad">{`Last run failed ${when}`}</Badge>
+      ) : (
+        <Badge key="l">{last.status === 'cancelled' ? `Last run stopped ${when}` : `Last run ${when}`}</Badge>
+      ),
+    )
+  // Why a run kept fewer than it found: the newest run's count.
+  const left = (runs[0]?.not_kept || 0)
+  if (left > 0) pills.push(<Badge key="m">{`${left.toLocaleString()} missing a must-have`}</Badge>)
+  if (plan.ScheduleEnabled)
+    pills.push(
+      <Badge key="s">
+        <ClockIcon size={12} /> {scheduleLabel(plan)}
+        {plan.NextRunAt ? `, next ${fmtDate(plan.NextRunAt)}` : ''}
+      </Badge>,
+    )
+  if (!pills.length) return null
+  return (
+    <div className="plan-summary">
+      {pills}
+      {runs.length > 0 && (
+        <button type="button" className="linkish" onClick={onHistory}>
+          View history
+        </button>
+      )}
+    </div>
+  )
 }
 
-/// The executions table. Across plans (History) each row names its plan;
+const RUNNING_PHRASES = ['Searching the web…', 'Opening pages…', 'Reading what it found…', 'Checking the details…', 'Collecting results…']
+
+/// A run in flight, on the plan's own page: the brand's rainbow running round
+/// the card (the same shimmer the search box wears while a plan is built),
+/// rings pulsing out from a magnifier, what it is doing in words, how long it
+/// has been going and how much it has found, and the way in to watch.
+function RunningCard({ run, kind }: { run: Run; kind: Plan['Kind'] }) {
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    const t = setInterval(() => setTick((n) => n + 1), 1000)
+    return () => clearInterval(t)
+  }, [])
+  const queued = run.status === 'queued'
+  const phrase = queued ? 'Waiting for a free slot…' : RUNNING_PHRASES[Math.floor(tick / 4) % RUNNING_PHRASES.length]
+  const found = run.new_prospects || 0
+  return (
+    <div className={'run-card' + (queued ? ' queued' : '')} role="status">
+      <div className="run-radar" aria-hidden>
+        <span />
+        <span />
+        <span />
+        <SearchIcon size={24} />
+      </div>
+      <div className="run-card-text">
+        <div className="run-card-verb" key={phrase}>
+          {phrase}
+        </div>
+        <div className="muted sm">
+          {queued ? 'Queued' : `Running for ${fmtDuration(run.started_at)}`}
+          {found > 0 && ` · ${found.toLocaleString()} ${noun(kind, found)} found so far`}
+          {(run.not_kept || 0) > 0 && ` · ${run.not_kept!.toLocaleString()} missing a must-have`}
+        </div>
+      </div>
+      <Link to={`/app/executions/${run.execution_id}`} className="btn primary">
+        Watch it work
+      </Link>
+    </div>
+  )
+}
+
+/// The "…" beside Run now: the things done to a plan now and then, kept off
+/// the page until asked for (Delete especially).
+function MoreMenu({ items }: { items: { label: string; onClick: () => void; danger?: boolean }[] }) {
+  const [open, setOpen] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const away = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false)
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
+    document.addEventListener('mousedown', away)
+    window.addEventListener('keydown', esc)
+    return () => {
+      document.removeEventListener('mousedown', away)
+      window.removeEventListener('keydown', esc)
+    }
+  }, [open])
+  if (!items.length) return null
+  return (
+    <div className="more-menu" ref={box}>
+      <button type="button" className="btn more-btn" aria-label="More" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+        ⋯
+      </button>
+      {open && (
+        <div className="more-list" role="menu">
+          {items.map((it) => (
+            <button
+              key={it.label}
+              type="button"
+              role="menuitem"
+              className={it.danger ? 'danger' : ''}
+              onClick={() => {
+                setOpen(false)
+                it.onClick()
+              }}
+            >
+              {it.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/// The runs table. Across plans (History) each row names its plan;
 /// inside one plan the name is already the page title, so that column gives
 /// way to when each run finished and how long it took.
-export function RunsTab({ runs, loading, inPlan }: { runs: Run[]; loading?: boolean; inPlan?: boolean }) {
+export function RunsTab({ runs, loading, inPlan, none }: { runs: Run[]; loading?: boolean; inPlan?: boolean; none?: string }) {
   const nav = useNavigate()
   const runsView = useLoadView(!loading)
   if (runsView !== 'ready') return runsView === 'skeleton' ? <Loading /> : null
-  if (!runs.length) return <Empty title="No executions yet" />
+  if (!runs.length) return <Empty title={none || 'No runs yet'} />
   const tokens = runs.reduce((a, r) => a + (r.tokens || 0), 0)
   const found = runs.reduce((a, r) => a + (r.new_prospects || 0), 0)
   return (
     <>
       <div className="run-total">
         <span>
-          <b>{fmtTokens(tokens)}</b> tokens across {runs.length} execution{runs.length === 1 ? '' : 's'}
+          <b>{fmtTokens(tokens)}</b> tokens across {runs.length} run{runs.length === 1 ? '' : 's'}
         </span>
         <span className="muted">
           {found} found{found > 0 ? ` · ${fmtTokens(Math.round(tokens / found))} each` : ' · nothing yet'}
@@ -248,7 +463,7 @@ export function RunsTab({ runs, loading, inPlan }: { runs: Run[]; loading?: bool
         <table className="runs-table">
           <thead>
             <tr>
-              <th>Execution</th>
+              <th>Run</th>
               {!inPlan && <th>Plan</th>}
               <th>Status</th>
               <th>Started</th>
@@ -399,11 +614,12 @@ function TrailTab({ planId }: { planId: number }) {
   )
 }
 
-function RunModal({ plan, first, onClose }: { plan: Plan; first?: boolean; onClose: () => void }) {
+function RunModal({ plan, first, onSaved, onStarted, onClose }: { plan: Plan; first?: boolean; onSaved?: (p: Plan) => void; onStarted?: () => void; onClose: () => void }) {
   const nav = useNavigate()
+  const advanced = useAdvanced()
   const toast = useToast()
   const [target, setTarget] = useState(plan.TargetProspects)
-  // Empty = no limit beyond the workspace's credits.
+  // Empty = the default for what is asked for; 0 = no limit, chosen.
   const [maxTokens, setMaxTokens] = useState('')
   const [rate, setRate] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
@@ -414,7 +630,9 @@ function RunModal({ plan, first, onClose }: { plan: Plan; first?: boolean; onClo
       .then((u) => setRate(u.usd_per_mtoken ?? null))
       .catch(() => {})
   }, [first])
-  const limit = Math.max(0, Math.floor(Number(maxTokens.replace(/[,_\s]/g, '')) || 0))
+  const typed = maxTokens.trim() !== ''
+  const usual = DEFAULT_TOKEN_LIMIT
+  const limit = typed ? Math.max(0, Math.floor(Number(maxTokens.replace(/[,_\s]/g, '')) || 0)) : usual
   useEffect(() => {
     if (!first) return
     const fn = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
@@ -427,9 +645,15 @@ function RunModal({ plan, first, onClose }: { plan: Plan; first?: boolean; onClo
       const r = await api.post<{ execution_id: number }>('/api/executions', {
         plan_id: plan.PlanId,
         target: target || undefined,
-        max_tokens: limit || undefined,
+        max_tokens: typed ? limit : undefined,
       })
-      nav(`/app/executions/${r.execution_id}`)
+      // Basic mode stays on the plan, where the running card shows it going;
+      // the run's own page is one click away ("Watch it work"), never forced.
+      if (advanced) nav(`/app/executions/${r.execution_id}`)
+      else {
+        onStarted?.()
+        onClose()
+      }
     } catch (e: any) {
       const msg = e.message || 'Could not start that run'
       toast(msg, true)
@@ -451,6 +675,7 @@ function RunModal({ plan, first, onClose }: { plan: Plan; first?: boolean; onClo
           </div>
           <h2>Your search is ready</h2>
           {plan.Source && <p className="muted">{plan.Source}</p>}
+          <MustHave plan={plan} onSaved={onSaved} />
           <div className="row" style={{ justifyContent: 'center' }}>
             <button className="btn ghost" type="button" onClick={onClose}>
               Not yet
@@ -475,18 +700,18 @@ function RunModal({ plan, first, onClose }: { plan: Plan; first?: boolean; onClo
           <input
             id="run-max-tokens"
             inputMode="numeric"
-            placeholder="No limit"
+            placeholder={usual.toLocaleString()}
             value={maxTokens}
             onChange={(e) => setMaxTokens(e.target.value.replace(/[^0-9,_ ]/g, ''))}
           />
         </div>
       </div>
-      <p className="muted sm run-limit-note">
-        {limit > 0
-          ? `Stops once it has spent ${limit.toLocaleString()} tokens${rate ? ` (about $${((limit * rate) / 1e6).toFixed(2)})` : ''} and keeps what it found.`
-          : 'No limit: it runs until it reaches the target or your credits run out.'}
-      </p>
-      <p className="muted">Anything already stored is skipped, so a repeat run only brings back what is new.</p>
+      {limit > 0 && (
+        <p className="muted sm run-limit-note">
+          {`Stops once it has spent ${limit.toLocaleString()} tokens${rate ? ` (about $${((limit * rate) / 1e6).toFixed(2)})` : ''} and keeps what it found.`}
+        </p>
+      )}
+      <MustHave plan={plan} onSaved={onSaved} />
       <div className="row" style={{ justifyContent: 'flex-end' }}>
         <button className="btn ghost" type="button" onClick={onClose}>
           Cancel

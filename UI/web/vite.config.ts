@@ -19,7 +19,7 @@ export default defineConfig({
       '/mcp': { target: api, changeOrigin: false },
       // Huntwell for Chrome's own endpoints (web/extension.rs), so the extension
       // can sign in against the dev server on this port.
-      '/ext': { target: api, changeOrigin: false },
+      '/ext': { target: api, changeOrigin: false, ws: true },
       // Slack's Events API (support chat replies), for a tunnel to this port.
       '/slack': { target: api, changeOrigin: false },
       '/healthz': { target: api },

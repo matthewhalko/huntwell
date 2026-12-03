@@ -139,3 +139,10 @@ ALTER TABLE public.plan ADD COLUMN IF NOT EXISTS outreach_custom boolean NOT NUL
 ALTER TABLE public.plan ADD COLUMN IF NOT EXISTS outreach_brief text NOT NULL DEFAULT '';
 ALTER TABLE public.plan ADD COLUMN IF NOT EXISTS outreach_product text NOT NULL DEFAULT '';
 ALTER TABLE public.plan ADD COLUMN IF NOT EXISTS outreach_rules text NOT NULL DEFAULT '';
+
+-- What a result must have to be kept (2026-11-23): a comma list of
+-- work_email, personal_email (alternatives: either kind ticked is accepted),
+-- phone, linkedin, address. A row without them is not stored (`require.rs`).
+-- '' = a plan from before this, keeps everything; 'auto' = new, its draft has
+-- not yet said what it collects; 'none' = chosen, nothing required.
+ALTER TABLE public.plan ADD COLUMN IF NOT EXISTS require_contact text NOT NULL DEFAULT '';

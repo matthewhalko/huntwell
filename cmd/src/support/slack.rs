@@ -32,7 +32,7 @@ use sha2::Sha256;
 use crate::slack::SendError;
 use crate::store::{self, Db, SupportConversation, SupportMessage, SupportSlackDone};
 
-/// The bot token (`xoxb-…`), sealed. Posts and reacts.
+/// The bot token (`xoxb-…`), sealed. Posts.
 pub const BOT_TOKEN_KEY: &str = "support_slack_bot";
 /// The app's signing secret, sealed. Proves a call to `/slack/events` is Slack's.
 pub const SIGNING_KEY: &str = "support_slack_signing";
@@ -63,7 +63,7 @@ pub fn request_url() -> Option<String> {
 }
 
 /// The app's manifest, for "Create New App → From a manifest". The scopes are
-/// exactly what this file uses: post, upload screenshots, react, read the
+/// exactly what this file uses: post, upload screenshots, read the
 /// channel's messages, and look up who replied. With the Request URL when it is known.
 pub fn manifest(request_url: Option<&str>) -> Value {
     let mut events = json!({ "bot_events": ["message.channels", "message.groups"] });
@@ -74,7 +74,7 @@ pub fn manifest(request_url: Option<&str>) -> Value {
         "display_information": { "name": "Huntwell Support", "description": "Huntwell support chats, answered in threads." },
         "features": { "bot_user": { "display_name": "Huntwell Support", "always_online": true } },
         "oauth_config": { "scopes": { "bot": [
-            "chat:write", "files:write", "reactions:write", "users:read",
+            "chat:write", "files:write", "users:read",
             "channels:history", "groups:history", "channels:read", "groups:read"
         ] } },
         "settings": {
@@ -281,15 +281,6 @@ async fn upload_images(db: &Db, cfg: &Config, thread_ts: &str, m: &SupportMessag
 }
 
 /// Mark a message with an emoji. Only ever a courtesy: failures are logged.
-async fn react(cfg: &Config, ts: &str, name: &str) {
-    let body = json!({ "channel": cfg.channel, "timestamp": ts, "name": name });
-    if let Err(e) = call(&cfg.bot, "reactions.add", Some(&body), &[]).await {
-        if !e.message().contains("already_reacted") {
-            tracing::debug!("Slack reaction not added: {}", e.message());
-        }
-    }
-}
-
 /// Who replied, by the name Slack shows; the user id when it cannot say.
 async fn user_name(cfg: &Config, user: &str) -> String {
     static NAMES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
@@ -447,9 +438,11 @@ async fn sync(db: &Db, cfg: &Config, c: &SupportConversation) -> Result<(), Send
         if i > 0 {
             tokio::time::sleep(POST_GAP).await;
         }
-        // The person's messages show in the channel too, so a reply on an
-        // old thread is seen; answers from the admin stay in the thread.
-        let broadcast = m.author == "customer";
+        // Everything after the parent stays in the thread: one entry in the
+        // channel per chat. (Each of the person's messages used to be
+        // broadcast to the channel as well, as Alpha Tech's are, and the
+        // channel read as every message arriving twice.)
+        let broadcast = false;
         // A screenshot sent alone has no text to post: its files are the
         // message, marked with a ts no Slack message has.
         let ts = if m.body.trim().is_empty() {
@@ -646,10 +639,8 @@ async fn on_reply(db: &Db, cfg: &Config, r: Reply) -> anyhow::Result<()> {
         false
     });
     tracing::info!(conversation_id = c.conversation_id, operator = %name, emailed, "support reply from Slack");
-    react(cfg, &r.ts, "white_check_mark").await;
-    if emailed {
-        react(cfg, &r.ts, "email").await;
-    }
+    // Nothing is added to the reply in Slack (it used to get a tick, and an
+    // envelope when emailed): the thread reads as a plain conversation.
     if r.files {
         note("_Sent the text. Files do not reach the person._".into()).await;
     }
@@ -792,7 +783,7 @@ mod tests {
     fn the_manifest_asks_for_what_the_code_uses() {
         let m = manifest(Some("https://huntwell.ai/slack/events"));
         let scopes: Vec<&str> = m["oauth_config"]["scopes"]["bot"].as_array().unwrap().iter().filter_map(|s| s.as_str()).collect();
-        for s in ["chat:write", "reactions:write", "users:read", "channels:history", "groups:history", "channels:read"] {
+        for s in ["chat:write", "users:read", "channels:history", "groups:history", "channels:read"] {
             assert!(scopes.contains(&s), "{s}");
         }
         assert_eq!(m["settings"]["socket_mode_enabled"], false);
@@ -947,7 +938,7 @@ mod two_way_tests {
             assert_eq!(posts.len(), 3);
             assert!(posts[1..].iter().all(|p| p["thread_ts"] == thread.as_str()));
             assert_eq!(posts[1]["text"], ">Also, do you do Reddit?");
-            assert_eq!(posts[1]["reply_broadcast"], true);
+            assert!(posts[1].get("reply_broadcast").is_none());
             assert!(posts[2]["text"].as_str().unwrap().contains("op@admin.test answered from the admin"));
             assert!(posts[2].get("reply_broadcast").is_none());
         }
@@ -991,9 +982,8 @@ mod two_way_tests {
         assert_eq!(from_slack[0].slack_ts, "1700000100.000001");
         // Never posted back into the thread it came from.
         assert!(store::support_slack_pending(&db, id).await.unwrap().is_empty());
-        // The visitor was away, so it was emailed too, and the reply says both.
-        let reactions = stub.reactions.lock().unwrap().clone();
-        assert_eq!(reactions, vec!["1700000100.000001:white_check_mark", "1700000100.000001:email"]);
+        // The visitor was away, so it was emailed too; the reply in Slack is left as it is.
+        assert!(stub.reactions.lock().unwrap().is_empty());
         let mailed: i64 = sqlx::query_scalar("SELECT count(*) FROM mail_outbox WHERE to_address=$1 AND kind='support_reply'")
             .bind(&email).fetch_one(&db).await.unwrap();
         assert_eq!(mailed, 1);

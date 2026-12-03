@@ -106,3 +106,27 @@ ALTER TABLE public.account ADD COLUMN IF NOT EXISTS modules text NOT NULL DEFAUL
 -- it: using either clears both. Text, not char(64), so blank is ''.
 ALTER TABLE public.account ADD COLUMN IF NOT EXISTS reset_link_hash text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS account_reset_link_idx ON public.account (reset_link_hash) WHERE reset_link_hash <> '';
+
+-- Advanced mode: the app's top-bar toggle. Off — the default — keeps the app to
+-- the few pages someone needs to run a search and read what it found; on adds
+-- the plan's Graph and Trail, History, Outreach, the CRM, the API and the
+-- integrations. Per person, not per workspace, like the theme: it is how much of
+-- the app *they* want to see, and it never grants anything.
+ALTER TABLE public.account ADD COLUMN IF NOT EXISTS advanced boolean NOT NULL DEFAULT false;
+
+-- The backdrop this person chose for their home page (Settings → Appearance):
+-- one of `store::HOME_BACKGROUNDS`, '' = the plain page. Per person, like the
+-- theme. Drawn in the browser from the theme's tokens; nothing is uploaded.
+ALTER TABLE public.account ADD COLUMN IF NOT EXISTS home_background varchar(24) NOT NULL DEFAULT '';
+
+-- The built-in CRM's stages as this workspace set them (CRM → Stages): a JSON
+-- list of {id, label, tone}, in pipeline order. '' = the standard five
+-- (`store::default_contact_stages`). On the workspace's own row; `contact.stage`
+-- holds an id from it.
+ALTER TABLE public.account ADD COLUMN IF NOT EXISTS contact_stages text NOT NULL DEFAULT '';
+
+-- Models an operator chose for this workspace alone (admin → Users → Models):
+-- a JSON object of stage → model id, for the stages in `agent::STAGES`. A
+-- stage left out follows the installation's choice (control_setting model_*).
+-- '' = none. On the workspace's own row.
+ALTER TABLE public.account ADD COLUMN IF NOT EXISTS stage_models text NOT NULL DEFAULT '';

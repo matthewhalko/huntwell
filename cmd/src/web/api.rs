@@ -106,6 +106,7 @@ pub fn plans_routes() -> Router<App> {
         .route("/plans/{id}/favorite", post(favorite_plan))
         .route("/plans/{id}/slack", get(get_plan_slack).put(put_plan_slack))
         .route("/plans/{id}/slack/test", post(test_plan_slack))
+        .route("/plans/{id}/require", put(set_plan_require))
         .route("/plans/{id}/rebuild", post(rebuild_plan))
         .route("/plans/{id}/trail", get(plan_trail))
         .route("/plans/{id}/graph", get(plan_graph))
@@ -132,9 +133,15 @@ fn public_plan(p: &SourceConfig) -> Value {
         "ScheduleDays": p.schedule_days,
         "NextRunAt": p.next_run_at.map(|t| t.to_rfc3339()),
         "UpdatedAt": p.updated_at,
+        "CreatedAt": p.created_at,
         // Whether it can run at all, so the UI can say so without being told
         // which prompt is missing.
         "Ready": store::plan_ready(p).is_ok(),
+        // The contact details a result must have to be kept, and the ones
+        // this plan collects at all (so the UI offers only those).
+        "RequireContact": crate::require::parse(&p.require_contact),
+        "RequireAny": crate::require::any_of(&p.require_contact),
+        "ContactFields": crate::require::collects(p),
         // A custom-columns plan's output columns, in order, with what the
         // person said goes in each — the Edit tab's column editor.
         "Columns": if p.kind_of() == store::PlanKind::Artifacts {
@@ -224,7 +231,7 @@ async fn overview(State(state): State<App>, AuthUser(acc): AuthUser) -> Result<J
     let (latest, _) = store::list_prospects(
         &state.db,
         acc.tenant(),
-        &store::ProspectFilter { plan_id: None, min_value: 0, search: String::new(), limit: 8, offset: 0 },
+        &store::ProspectFilter { plan_id: None, min_value: 0, search: String::new(), limit: 8, offset: 0, added_first: false },
     )
     .await?;
     Ok(Json(json!({ "overview": o, "recent_executions": recent, "latest_prospects": latest })))
@@ -500,7 +507,11 @@ async fn invite_preview(State(state): State<App>, Path(token): Path<String>) -> 
     let Some((_, email, role, workspace_name)) = store::invite_by_token(&state.db, &token).await? else {
         return Err(not_found("this invitation has expired or has already been used"));
     };
-    Ok(Json(json!({ "email": email, "role": role, "workspace": workspace_name })))
+    // Whether the invited address already has an account decides where the
+    // link takes someone signed out: to sign in, or to make the account. Said
+    // only to whoever holds the invitation, which was sent to that address.
+    let has_account = store::find_account_by_email(&state.db, &email).await?.is_some();
+    Ok(Json(json!({ "email": email, "role": role, "workspace": workspace_name, "has_account": has_account })))
 }
 
 /// Redeems an invitation for the signed-in account.
@@ -551,7 +562,10 @@ async fn list_plans(State(state): State<App>, AuthUser(acc): AuthUser) -> Result
 
 async fn get_plan(State(state): State<App>, AuthUser(acc): AuthUser, Path(id): Path<i64>) -> Result<Json<Value>, ApiError> {
     let plan = store::get_plan(&state.db, acc.tenant(), id).await?.ok_or_else(|| not_found("plan not found"))?;
-    Ok(Json(public_plan(&plan)))
+    let mut out = public_plan(&plan);
+    // What the plan's page leads with: how much it has found so far.
+    out["ResultCount"] = json!(store::plan_result_count(&state.db, acc.tenant(), id).await.unwrap_or(0));
+    Ok(Json(out))
 }
 
 // ---- Slack --------------------------------------------------------------------
@@ -652,7 +666,7 @@ async fn test_plan_slack(State(state): State<App>, AuthUser(acc): AuthUser, Path
     Ok(Json(json!({ "ok": true })))
 }
 
-fn validate_plan(sc: &mut SourceConfig) -> Result<(), ApiError> {
+pub(crate) fn validate_plan(sc: &mut SourceConfig) -> Result<(), ApiError> {
     sc.source = sc.source.trim().to_string();
     if sc.source.is_empty() {
         return Err(bad_request("plan name is required"));
@@ -762,6 +776,10 @@ pub(crate) struct NewPlanBody {
     /// Empty or `auto` lets the brief decide, which is the normal case.
     #[serde(default)]
     pub(crate) kind: Option<String>,
+    /// Contact details a result must have to be kept (`crate::require`), when
+    /// the person chose them with the prompt. Omitted, the draft decides.
+    #[serde(default)]
+    pub(crate) require: Option<Vec<String>>,
 }
 
 async fn create_plan(State(state): State<App>, AuthUser(acc): AuthUser, Json(body): Json<NewPlanBody>) -> Result<Json<Value>, ApiError> {
@@ -824,6 +842,10 @@ pub(crate) async fn create_plan_from_brief(state: &App, workspace: i64, body: Ne
     apply_effort(&mut sc, body.effort.as_deref().unwrap_or("normal"));
     sc.draft_status = "drafting".into();
     let id = store::save_plan(&state.db, workspace, &sc).await?;
+    // Decided when the draft says what the plan collects (`run_draft`).
+    // A choice made with the prompt is kept as made.
+    let require = body.require.as_deref().map(crate::require::normalize).unwrap_or_else(|| crate::require::AUTO.to_string());
+    store::set_require_contact(&state.db, workspace, id, &require).await?;
     // Typed columns are the plan's output columns from now on: nothing added
     // to them, and a rebuild keeps them.
     if kind == "artifacts" && !columns.is_empty() {
@@ -847,6 +869,8 @@ pub(crate) async fn create_plan_from_brief(state: &App, workspace: i64, body: Ne
         columns,
         sites: sc.sites.clone(),
         allowed: allowed.clone(),
+        require: require.clone(),
+        creeper: store::has_module(&state.db, workspace, store::MODULE_CREEPER).await,
     };
     spawn_draft(state.clone(), workspace, id, req, !named_by_user);
 
@@ -974,7 +998,10 @@ pub async fn run_draft(
     // levers on it (which model drafts, how much it has to write) can only
     // be judged against a number.
     let started = std::time::Instant::now();
-    let drafted = tokio::task::spawn_blocking(move || plan_chat::draft_from_brief(&req)).await;
+    // On the workspace's own models where an operator set any; the thread is
+    // the scope because this process drafts for every workspace.
+    let models = store::stage_models_for(db, account_id).await;
+    let drafted = tokio::task::spawn_blocking(move || crate::agent::with_workspace_models(models, || plan_chat::draft_from_brief(&req))).await;
     tracing::info!(plan_id, ms = started.elapsed().as_millis() as u64, "plan drafted");
     let drafted = match drafted {
         Ok(Ok(d)) => d,
@@ -1026,6 +1053,12 @@ pub async fn run_draft(
     let effort = sc.effort.clone();
     apply_effort(&mut sc, &effort);
     sc.draft_status = if store::plan_ready(&sc).is_ok() { "ready".into() } else { "failed".into() };
+    // A new plan's must-haves, now that it is known what it collects. A
+    // rebuild leaves a choice already made alone. Before the save that
+    // marks the plan ready, so whoever opens it then sees the choice.
+    if sc.require_contact == crate::require::AUTO {
+        let _ = store::set_require_contact(db, account_id, plan_id, &crate::require::default_for(&sc, &sc.description)).await;
+    }
     if let Err(e) = store::save_plan(db, account_id, &sc).await {
         tracing::warn!(plan_id, "could not save the drafted plan: {e:#}");
         let _ = store::set_draft_status(db, account_id, plan_id, "failed").await;
@@ -1082,6 +1115,8 @@ async fn rebuild_plan(State(state): State<App>, AuthUser(acc): AuthUser, Path(id
         // A plan that exists keeps working even if its kind was since turned
         // off: withdrawing a feature must not break what people already have.
         allowed: vec![sc.kind_of().as_str().to_string()],
+        require: sc.require_contact.clone(),
+        creeper: store::has_module(&state.db, acc.tenant(), store::MODULE_CREEPER).await,
     };
     spawn_draft(state.clone(), acc.tenant(), id, req, false);
     let plan = store::get_plan(&state.db, acc.tenant(), id).await?.ok_or_else(|| not_found("plan not found"))?;
@@ -1305,6 +1340,8 @@ async fn rebuild_from_description(
         },
         sites: sc.sites.clone(),
         allowed,
+        require: sc.require_contact.clone(),
+        creeper: store::has_module(&state.db, workspace, store::MODULE_CREEPER).await,
     };
     spawn_draft(state.clone(), workspace, id, req, retitle);
     Ok(())
@@ -1330,6 +1367,21 @@ async fn favorite_plan(State(state): State<App>, AuthUser(acc): AuthUser, Path(i
     require_cap(&state, &acc, store::CAP_PLANS).await?;
     store::set_favorite(&state.db, acc.tenant(), id, b.favorite).await?;
     Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+struct RequireBody {
+    #[serde(default)]
+    require: Vec<String>,
+}
+
+/// Which contact details a result of this plan must have to be kept.
+async fn set_plan_require(State(state): State<App>, AuthUser(acc): AuthUser, Path(id): Path<i64>, Json(b): Json<RequireBody>) -> Result<Json<Value>, ApiError> {
+    require_cap(&state, &acc, store::CAP_PLANS).await?;
+    store::get_plan(&state.db, acc.tenant(), id).await?.ok_or_else(|| not_found("plan not found"))?;
+    store::set_require_contact(&state.db, acc.tenant(), id, &crate::require::normalize(&b.require)).await?;
+    let p = store::get_plan(&state.db, acc.tenant(), id).await?.ok_or_else(|| not_found("plan not found"))?;
+    Ok(Json(public_plan(&p)))
 }
 
 async fn plan_trail(State(state): State<App>, AuthUser(acc): AuthUser, Path(id): Path<i64>) -> Result<Json<Value>, ApiError> {
@@ -1573,7 +1625,8 @@ async fn execution_log_json(State(state): State<App>, AuthUser(acc): AuthUser, P
 fn meter_key(r: &store::ExecutionRecord) -> (i64, i32, String, bool) {
     (
         r.input_tokens + r.output_tokens,
-        r.new_prospects,
+        // Kept and not kept together: either moving is news for the page.
+        r.new_prospects + r.not_kept,
         r.status.clone(),
         !r.browser_session_id.trim().is_empty(),
     )
@@ -1673,7 +1726,7 @@ fn hundred() -> i64 {
 }
 
 async fn list_prospects(State(state): State<App>, AuthUser(acc): AuthUser, Query(q): Query<ProspectsQuery>) -> Result<Json<Value>, ApiError> {
-    let f = store::ProspectFilter { plan_id: q.plan_id, min_value: q.min_value, search: q.search, limit: q.limit, offset: q.offset };
+    let f = store::ProspectFilter { plan_id: q.plan_id, min_value: q.min_value, search: q.search, limit: q.limit, offset: q.offset, added_first: false };
     let (rows, total) = store::list_prospects(&state.db, acc.tenant(), &f).await?;
     Ok(Json(json!({"rows": rows, "total": total})))
 }
@@ -1906,7 +1959,7 @@ async fn browser_connections(State(state): State<App>, AuthUser(acc): AuthUser) 
 // ---- artifacts (custom-schema rows) -----------------------------------------
 
 async fn list_artifacts(State(state): State<App>, AuthUser(acc): AuthUser, Query(q): Query<ProspectsQuery>) -> Result<Json<Value>, ApiError> {
-    let f = store::ArtifactFilter { plan_id: q.plan_id, search: q.search, limit: q.limit, offset: q.offset };
+    let f = store::ArtifactFilter { plan_id: q.plan_id, search: q.search, limit: q.limit, offset: q.offset, added_first: false };
     let (rows, total) = store::list_artifacts(&state.db, acc.tenant(), &f).await?;
     // The columns travel with the rows they describe. A custom-schema table
     // cannot be rendered without them, and they are the one part of a plan's

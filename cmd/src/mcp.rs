@@ -145,20 +145,56 @@ impl Server {
             anyhow::bail!("pass `names`: a list of company names or domains to check");
         }
         let mut known = Vec::new();
+        let mut checked = Vec::new();
         let mut fresh = Vec::new();
         for name in names.into_iter().take(MAX_BATCH) {
             if self.is_known(&name)? {
                 known.push(name);
+            } else if self.was_passed_over(&name)? {
+                checked.push(name);
             } else {
                 fresh.push(name);
             }
         }
-        Ok(json!({
+        let mut out = json!({
             "known": known,
             "new": fresh,
             "note": "`known` are already stored for this plan — do not spend time on them. \
                      Gather details for the ones in `new`.",
-        }))
+        });
+        // Only when there are any, so the answer reads as it always did otherwise.
+        if !checked.is_empty() {
+            out["checked_before"] = json!(checked);
+            out["note"] = json!(
+                "`known` are already stored for this plan, and `checked_before` were opened by an \
+                 earlier search of this plan and did not qualify — do not spend time on either. \
+                 Gather details for the ones in `new`."
+            );
+        }
+        Ok(out)
+    }
+
+    /// Whether `needle` is a site an earlier search of this plan opened and
+    /// returned nothing from (`passed_over`; pruned by the run to the plan as
+    /// it is now). Only an address can match: a firm's name is not recorded.
+    fn was_passed_over(&self, needle: &str) -> Result<bool> {
+        let n = needle.trim().to_lowercase();
+        let rest = n.split_once("://").map(|(_, r)| r).unwrap_or(&n);
+        let host = rest.split(['/', '?', '#']).next().unwrap_or("").trim_start_matches("www.");
+        if !host.contains('.') || host.contains(char::is_whitespace) {
+            return Ok(false);
+        }
+        let n: i64 = self.rt.block_on(
+            sqlx::query_scalar(
+                r#"SELECT count(*) FROM passed_over WHERE plan_id = $1 AND host = $2
+                   AND passed_at > now() - make_interval(days => $3)"#,
+            )
+            .bind(self.plan_id)
+            .bind(host)
+            .bind(crate::store::TURNED_AWAY_DAYS)
+            .fetch_one(&self.db),
+        )?;
+        Ok(n > 0)
     }
 
     fn is_known(&self, needle: &str) -> Result<bool> {

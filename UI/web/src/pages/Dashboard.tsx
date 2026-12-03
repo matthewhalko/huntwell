@@ -1,11 +1,12 @@
-import React, { useEffect, useState } from 'react'
+import { HomeBackdrop } from '../components/HomeBackdrop'
+import React, { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { api, Billing, can, Plan, PlanSummary } from '../api'
 import { useAuth } from '../auth'
 import { BuildingPhrase, Modal, Spinner, useBuildingPhrase, useToast } from '../components/ui'
 import { CardDialog } from '../components/CardDialog'
-import { PlanAskOptions, usePlanAsk } from '../components/PlanAskOptions'
-import Setup from '../components/Setup'
+import { MustHaveChips, PlanAskOptions, usePlanAsk } from '../components/PlanAskOptions'
+import Setup, { browserZone } from '../components/Setup'
 import { ClockIcon } from '../components/icons'
 
 const EXAMPLES = [
@@ -28,9 +29,11 @@ const TAGLINES = [
 /// Polls a freshly created plan until the agent has finished writing it.
 /// Gives up after three minutes — the drafting call itself times out long
 /// before that, so this only ever fires if the server went away.
-async function waitForPlan(planId: number): Promise<Plan> {
+async function waitForPlan(planId: number, stopped: () => boolean): Promise<Plan | null> {
   for (let i = 0; i < 90; i++) {
+    if (stopped()) return null
     const p = await api.get<Plan>(`/api/plans/${planId}`)
+    if (stopped()) return null
     if (p.Status !== 'drafting') return p
     await new Promise((r) => setTimeout(r, 2000))
   }
@@ -38,7 +41,7 @@ async function waitForPlan(planId: number): Promise<Plan> {
 }
 
 export default function Dashboard() {
-  const { me } = useAuth()
+  const { me, refresh } = useAuth()
   const nav = useNavigate()
   const toast = useToast()
   const [plans, setPlans] = useState<PlanSummary[]>([])
@@ -48,6 +51,18 @@ export default function Dashboard() {
   const [q, setQ] = useState(parked)
   const [busy, setBusy] = useState(false)
   const building = useBuildingPhrase(busy)
+  // The build in flight: Stop marks it, and deletes its plan once the plan's
+  // id is known (the server drops a draft whose plan is gone).
+  const flight = useRef<{ stopped: boolean; planId: number | null } | null>(null)
+  const drop = (id: number) => api.del(`/api/plans/${id}`).catch(() => {})
+  const stop = () => {
+    const f = flight.current
+    if (!f || f.stopped) return
+    f.stopped = true
+    if (f.planId) drop(f.planId)
+    setBusy(false)
+    toast('Stopped')
+  }
   // Raised by Go now when there is nothing to bill; cleared by the dialog,
   // which then starts the run that was interrupted.
   const [needCard, setNeedCard] = useState(false)
@@ -134,30 +149,45 @@ export default function Dashboard() {
       // gate is the one that counts.
     }
     setBusy(true)
+    const f = { stopped: false, planId: null as number | null }
+    flight.current = f
     try {
       // The plan row is created at once — it is already visible, spinning, on
       // the plans page — and the agent writes the search behind it. Wait for
       // that before starting the run it is for.
       const saved = await api.post<Plan>('/api/plans', ask.body(icp))
-      const ready = await waitForPlan(saved.PlanId)
+      f.planId = saved.PlanId
+      // Stopped before the plan had an id: it has one now.
+      if (f.stopped) return void drop(saved.PlanId)
+      const ready = await waitForPlan(saved.PlanId, () => f.stopped)
+      if (!ready) return
       if (ready.Status === 'failed') {
         throw new Error("That search couldn't be built. Try describing it a different way.")
       }
       nav(`/app/plans/${saved.PlanId}`, { state: { welcome: true } })
     } catch (err: any) {
-      toast(err.message || 'Could not build that search', true)
+      if (!f.stopped) toast(err.message || 'Could not build that search', true)
     } finally {
-      setBusy(false)
+      if (!f.stopped) setBusy(false)
     }
   }
   // The two entry points share one gate: an account that has not been through
   // setup sees the welcome first, and what it interrupted runs afterwards.
   // `startSearch`, not `goNow`, is what resumes — `goNow` closes over the `me`
   // of this render, which is still un-onboarded and would reopen the dialog.
+  // Only in a workspace of one's own. A teammate works on the owner's card and
+  // credit, so there is no payment step to walk them through: they are marked
+  // set up quietly (the timezone rides along, as it does from the dialog).
+  const welcome = () => {
+    if (!me || me.onboarded) return false
+    if (me.own_workspace) return true
+    api.put('/api/auth/me', { browser_timezone: browserZone(), onboarded: true }).then(refresh).catch(() => {})
+    return false
+  }
   const goNow = (e?: React.FormEvent) => {
     e?.preventDefault()
     if (!q.trim() || busy) return
-    if (me && !me.onboarded) {
+    if (welcome()) {
       setSetup(() => startSearch)
       return
     }
@@ -167,7 +197,7 @@ export default function Dashboard() {
   const buildPlan = () => {
     const icp = q.trim()
     if (!icp || busy) return
-    if (me && !me.onboarded) {
+    if (welcome()) {
       setSetup(() => () => nav('/app/plans/new', { state: { icp } }))
       return
     }
@@ -184,7 +214,8 @@ export default function Dashboard() {
   const greet = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
 
   return (
-    <>
+    <div className="home">
+      <HomeBackdrop id={me?.home_background} />
       <div className="ask-hero">
         <h1>
           {greet}, <span className="grad-text">{me?.display_name || 'there'}</span>.
@@ -201,6 +232,7 @@ export default function Dashboard() {
             rows={3}
             placeholder={ph}
           />
+          <MustHaveChips ask={ask} brief={q} disabled={busy} />
           <div className="ask-actions">
             <span className="muted sm">
               {building ? <BuildingPhrase text={building} /> : <span className="ask-hint">Enter to go · Shift+Enter for a new line</span>}
@@ -218,9 +250,15 @@ export default function Dashboard() {
               )}
             </span>
             <div className="row" style={{ gap: '0.5rem' }}>
-              <button className="btn" type="button" disabled={!q.trim() || busy} onClick={buildPlan} title="Open the wizard to pick the target and tune every parameter">
-                Build plan
-              </button>
+              {busy ? (
+                <button className="btn" type="button" onClick={stop}>
+                  ■ Stop
+                </button>
+              ) : (
+                <button className="btn" type="button" disabled={!q.trim()} onClick={buildPlan} title="Open the wizard to pick the target and tune every parameter">
+                  Build plan
+                </button>
+              )}
               <button className="btn primary" type="submit" disabled={!q.trim() || busy} title="Infer the target and build the search plan">
                 {busy ? (
                   <>
@@ -284,7 +322,7 @@ export default function Dashboard() {
           reason={
             freeSpent
               ? "Your free credit is used up. Add a card to keep searching — then buy credits as you need them. Your search starts as soon as it's added."
-              : 'Executions cost money, so we need a card before the first one. Add it here and your search starts straight away.'
+              : 'Runs cost money, so we need a card before the first one. Add it here and your search starts straight away.'
           }
           onClose={() => setNeedCard(false)}
           onDone={() => {
@@ -294,6 +332,6 @@ export default function Dashboard() {
           }}
         />
       )}
-    </>
+    </div>
   )
 }

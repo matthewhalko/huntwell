@@ -39,6 +39,14 @@ pub async fn verify(token: &str, ip: IpAddr) -> Result<()> {
     verify_impl(token, ip).await
 }
 
+/// The challenge service did not answer. Not the visitor's doing, and its
+/// error names hosts and transport details, so the log gets those and the
+/// visitor gets a sentence they can act on.
+fn unreachable(e: reqwest::Error) -> anyhow::Error {
+    tracing::error!("turnstile could not be reached: {e}");
+    anyhow!("the verification check is not answering — wait a moment and try again")
+}
+
 async fn verify_impl(token: &str, ip: IpAddr) -> Result<()> {
     let Some(secret) = secret() else { return Ok(()) };
     let token = token.trim();
@@ -53,8 +61,8 @@ async fn verify_impl(token: &str, ip: IpAddr) -> Result<()> {
         .form(&[("secret", secret.as_str()), ("response", token), ("remoteip", &ip.to_string())])
         .send()
         .await
-        .map_err(|e| anyhow!("turnstile: {e}"))?;
-    let v: serde_json::Value = resp.json().await.map_err(|e| anyhow!("turnstile: {e}"))?;
+        .map_err(unreachable)?;
+    let v: serde_json::Value = resp.json().await.map_err(unreachable)?;
     if v["success"].as_bool() == Some(true) {
         return Ok(());
     }

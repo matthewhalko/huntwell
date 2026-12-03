@@ -91,8 +91,23 @@ export function useToast() {
 
 // ---- small pieces ----
 
+/// Every pill starts with a capital letter, whatever it was handed: the first
+/// letter of its first piece of text (after any icon or spinner) is raised.
+/// Most pills are capitalised by `.badge` in the stylesheet already; this is
+/// for the ones holding a phrase ("Running for 2 min"), where that is off.
+export function capFirst(children: React.ReactNode): React.ReactNode {
+  let done = false
+  return React.Children.map(children, (c) => {
+    if (done || typeof c !== 'string') return c
+    const i = c.search(/\S/)
+    if (i < 0) return c
+    done = true
+    return c.slice(0, i) + c.charAt(i).toUpperCase() + c.slice(i + 1)
+  })
+}
+
 export function Badge({ kind, children, pulse }: { kind?: string; children: React.ReactNode; pulse?: boolean }) {
-  return <span className={'badge ' + (kind || '') + (pulse ? ' pulse' : '')}>{children}</span>
+  return <span className={'badge ' + (kind || '') + (pulse ? ' pulse' : '')}>{capFirst(children)}</span>
 }
 
 export function StatusBadge({ status }: { status: string }) {
@@ -181,11 +196,43 @@ export function PasswordInput({
 }
 
 /// The rule the identity pool enforces (`identity::check_password_strength`).
-export const PASSWORD_RULE = 'At least 12 characters, with upper and lower case and a digit.'
+/// What a password must have: the user pool's own policy, sent by the server
+/// (`/api/auth/config` `password`). Until it arrives, the pool as it is set. To ask people for less, change the pool's policy; nothing here.
+export interface PasswordPolicy {
+  min: number
+  upper: boolean
+  lower: boolean
+  digit: boolean
+  symbol: boolean
+}
+let policy: PasswordPolicy = { min: 8, upper: true, lower: true, digit: true, symbol: false }
+let policyLoad: Promise<void> | null = null
+const loadPolicy = () =>
+  (policyLoad ??= fetch('/api/auth/config', { credentials: 'include' })
+    .then((r) => r.json())
+    .then((c) => {
+      if (c?.password && typeof c.password.min === 'number') policy = c.password
+    })
+    .catch(() => {}))
 
-/// `PASSWORD_RULE` as the pool checks it — so a form never submits a password
-/// that will be refused (on the reset page that would cost them their code).
-export const passwordStrong = (p: string) => [...p].length >= 12 && /\p{Ll}/u.test(p) && /\p{Lu}/u.test(p) && /[0-9]/.test(p)
+/// The rule as a sentence, under the password box.
+export function passwordRule(p: PasswordPolicy = policy): string {
+  const kinds = [p.upper && p.lower ? 'upper and lower case' : p.upper ? 'an upper-case letter' : p.lower ? 'a lower-case letter' : '', p.digit ? 'a digit' : '', p.symbol ? 'a symbol' : ''].filter(Boolean)
+  const list = kinds.length > 1 ? kinds.slice(0, -1).join(', ') + ' and ' + kinds[kinds.length - 1] : kinds[0]
+  return `At least ${p.min} characters` + (list ? `, with ${list}.` : '.')
+}
+
+/// The rule as the pool checks it (`identity::PasswordPolicy::check`) — so a
+/// form never submits a password that will be refused. Plain a-z and A-Z are
+/// the letters the pool counts, and it takes no spaces.
+export const passwordStrong = (p: string) =>
+  [...p].length >= policy.min &&
+  [...p].length <= 256 &&
+  (!policy.lower || /[a-z]/.test(p)) &&
+  (!policy.upper || /[A-Z]/.test(p)) &&
+  (!policy.digit || /[0-9]/.test(p)) &&
+  (!policy.symbol || /[\^$*.[\]{}()?\-"!@#%&/\\,><':;|_~`+=]/.test(p)) &&
+  !/\s/.test(p)
 
 /// Strong, both boxes filled in and the same — the gate on every "choose a
 /// password" form's submit, so a slip of the finger can't become a password
@@ -209,6 +256,15 @@ export function NewPasswordFields({
   confirm: string
   onConfirm: (v: string) => void
 }) {
+  // Drawn again once the pool's policy is in.
+  const [, setLoaded] = useState(false)
+  useEffect(() => {
+    let live = true
+    loadPolicy().then(() => live && setLoaded(true))
+    return () => {
+      live = false
+    }
+  }, [])
   const mismatch = confirm.length > 0 && confirm !== value && !value.startsWith(confirm)
   const matched = passwordsMatch(value, confirm)
   // Red once they have moved on to the second box with a password the rule
@@ -218,9 +274,9 @@ export function NewPasswordFields({
     <>
       <div className="field">
         <label>{label}</label>
-        <PasswordInput value={value} onChange={onChange} autoComplete="new-password" required minLength={12} />
+        <PasswordInput value={value} onChange={onChange} autoComplete="new-password" required minLength={policy.min} />
         <div className={weak ? 'hint bad' : 'hint'} role={weak ? 'alert' : undefined}>
-          {weak ? `Not strong enough. ${PASSWORD_RULE}` : PASSWORD_RULE}
+          {weak ? `Not strong enough. ${passwordRule()}` : passwordRule()}
         </div>
       </div>
       <div className="field">

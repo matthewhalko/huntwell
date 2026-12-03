@@ -30,6 +30,23 @@
     return null
   }
 
+  /// Every element matching `selector`, in the page and inside its shadow
+  /// roots, open or closed (LinkedIn draws its newer message window in one, so
+  /// `document.querySelectorAll` alone sees nothing of it).
+  function deepAll(selector, root = document, out = []) {
+    out.push(...root.querySelectorAll(selector))
+    for (const el of root.querySelectorAll('*')) {
+      let sr = el.shadowRoot
+      if (!sr) {
+        try {
+          sr = chrome.dom?.openOrClosedShadowRoot?.(el) || null
+        } catch {}
+      }
+      if (sr) deepAll(selector, sr, out)
+    }
+    return out
+  }
+
   const visible = (el) => !!el && !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length)
 
   /// The text a composer holds now, for "is it empty" and "did it fill".
@@ -87,7 +104,7 @@
 
   // ---- the banner ------------------------------------------------------------------
   // In a shadow root so the site's CSS cannot restyle it and ours cannot leak.
-  // Huntwell's look: the aubergine header with the ✦ wordmark, Lato, and the
+  // Huntwell's look: the aubergine header with the emblem and wordmark, Lato, and the
   // app's tokens (UI/web/src/styles.css). A @font-face inside a shadow root is
   // ignored, so the bundled Lato is declared on the page once, under a name
   // no site uses.
@@ -126,9 +143,10 @@
         --selected:#1d9bd1;--shadow:0 1px 2px rgba(0,0,0,.4),0 12px 32px -10px rgba(0,0,0,.8)}}
       .b{font:14px/1.45 'Huntwell Lato',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;-webkit-font-smoothing:antialiased;width:310px;
         background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:10px;box-shadow:var(--shadow);overflow:hidden}
-      .top{display:flex;align-items:center;gap:6px;background:var(--chrome);color:#fff;padding:7px 8px 7px 12px;border-bottom:3px solid var(--tone)}
-      .brand{display:flex;align-items:center;gap:.25rem;font-weight:900;font-size:15px;letter-spacing:-.02em;user-select:none}
-      .s{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent;font-size:1.2em;line-height:1}
+      .top{display:flex;align-items:center;gap:6px;background:var(--chrome);color:#fff;padding:7px 8px 10px 12px;position:relative}
+      .top::after{content:'';position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--tone)}
+      .brand{display:flex;align-items:center;gap:.22em;font-weight:900;font-size:15px;letter-spacing:-.02em;user-select:none}
+      .s{width:1em;height:1em;flex:none}
       .x{margin-left:auto;background:none;border:0;font:inherit;font-size:18px;line-height:1;cursor:pointer;color:#fff;opacity:.7;padding:2px 6px;border-radius:6px}
       .x:hover{opacity:1;background:rgba(255,255,255,.12)}
       .body{padding:11px 14px 13px}
@@ -142,8 +160,8 @@
       button.k.p{background:var(--accent);border-color:var(--accent);color:#fff}
       button.k.p:hover{background:var(--accent-deep)}
     </style>
-    <div class="b" role="status" style="--tone:${tone === 'ok' ? 'var(--accent)' : tone === 'warn' ? 'var(--warn)' : 'var(--selected)'}">
-      <div class="top"><span class="brand"><span class="s" aria-hidden="true">✦</span><span>huntwell</span></span><button class="x" title="Close" aria-label="Close">×</button></div>
+    <div class="b" role="status" style="--tone:${tone === 'ok' ? 'var(--accent)' : tone === 'warn' ? 'var(--warn)' : 'var(--grad)'}">
+      <div class="top"><span class="brand"><svg class="s" viewBox="4 4 56 56" aria-hidden="true"><defs><linearGradient id="hwbg" x1="0" y1=".2" x2="1" y2=".8"><stop offset="0" stop-color="#36c5f0"/><stop offset=".38" stop-color="#2eb67d"/><stop offset=".66" stop-color="#ecb22e"/><stop offset="1" stop-color="#e01e5a"/></linearGradient></defs><circle cx="32" cy="32" r="5" fill="url(#hwbg)"/><circle cx="32" cy="32" r="13.5" fill="none" stroke="url(#hwbg)" stroke-width="5"/><path d="M55.18 25.79A24 24 0 1 1 38.21 8.82" fill="none" stroke="url(#hwbg)" stroke-width="5" stroke-linecap="round"/></svg><span>huntwell</span></span><button class="x" title="Close" aria-label="Close">×</button></div>
       <div class="body"><div class="ti"></div><div class="t"></div><div class="a"></div></div>
     </div>`
     root.querySelector('.ti').textContent = title
@@ -194,7 +212,8 @@
     const check = async () => {
       if (done) return
       await sleep(1500)
-      if (!document.contains(composer) || textOf(composer) === '') {
+      // `isConnected`, not `document.contains`: a box inside a shadow root is not "in" the document.
+      if (!composer.isConnected || textOf(composer) === '') {
         done = true
         reportSent(item)
       }
@@ -203,5 +222,5 @@
     composer.addEventListener('keydown', (e) => e.key === 'Enter' && !e.shiftKey && check(), true)
   }
 
-  window.HW = { ask, sleep, waitFor, visible, textOf, fillField, fillEditable, copy, pointAt, banner, close, fallbackActions, reportSent, watchSend }
+  window.HW = { deepAll, ask, sleep, waitFor, visible, textOf, fillField, fillEditable, copy, pointAt, banner, close, fallbackActions, reportSent, watchSend }
 })()

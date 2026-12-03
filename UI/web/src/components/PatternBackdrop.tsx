@@ -29,8 +29,24 @@ const WAVE_A = 300
 const WAVE_B = 420
 const RIPPLE_S = 7
 
-export function PatternBackdrop() {
+/// `chrome` is the sign-in screens: white dots on the aubergine ground, a
+/// light behind the form. `page` is the same moving grid on an ordinary page
+/// (the home page): dots in the theme's `--pattern-dot`, no ground, no light,
+/// fixed to the viewport so a long page does not need a canvas as tall as it.
+type Tone = 'chrome' | 'page'
+
+/// `--pattern-dot` as its colour and alpha; read every frame so a theme
+/// switch shows at once.
+function patternDot(): [string, number] {
+  const v = getComputedStyle(document.documentElement).getPropertyValue('--pattern-dot').trim()
+  const m = v.match(/rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:[\s,/]+([\d.]+))?/)
+  if (!m) return ['128,128,128', 0.08]
+  return [`${m[1]},${m[2]},${m[3]}`, m[4] === undefined ? 1 : Number(m[4])]
+}
+
+export function PatternBackdrop({ tone = 'chrome' }: { tone?: Tone }) {
   const canvas = React.useRef<HTMLCanvasElement>(null)
+  const page = tone === 'page'
 
   React.useEffect(() => {
     const cv = canvas.current
@@ -54,16 +70,20 @@ export function PatternBackdrop() {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     }
 
-    /// A grid point away from the middle, where the form sits, and the corner
-/// where the Help button is.
+    /// A grid point away from the middle, where the form sits, the corner
+    /// where the Help button is, and the corner where Back or the logo is.
     const spot = () => {
       for (let i = 0; i < 20; i++) {
         const x = Math.round((Math.random() * w) / CELL) * CELL
         const y = Math.round((Math.random() * h) / CELL) * CELL
-        const behindForm = Math.abs(x - w / 2) < 260 && Math.abs(y - h / 2) < 300
+        const behindForm = !page && Math.abs(x - w / 2) < 260 && Math.abs(y - h / 2) < 300
         // Nor under the Help button in the corner.
         const behindHelp = x > w - 180 && y > h - 120
-        if (!behindForm && !behindHelp) return { x, y }
+        // Nor in the top left corner, where a page keeps its logo or its
+        // Back link: a find lighting up there makes that hard to read. (A
+        // find slides up to a cell and ripples a little, hence the margin.)
+        const behindBack = x < 260 && y < 140
+        if (!behindForm && !behindHelp && !behindBack) return { x, y }
       }
       return { x: CELL * 2, y: CELL * 2 }
     }
@@ -86,17 +106,22 @@ export function PatternBackdrop() {
       const rx = r * 1.3
       const ry = r * 0.82
 
+      // On a page the dots take the theme's colour, a touch brighter near the
+      // middle; there is no light of its own.
+      const [rgb, base] = page ? patternDot() : ['255,255,255', 0]
       // The light's own glow: the same oval, very faint, fading all the way.
-      ctx.save()
-      ctx.translate(lx, ly)
-      ctx.scale(rx / ry, 1)
-      const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, ry)
-      glow.addColorStop(0, 'rgba(255,255,255,0.05)')
-      glow.addColorStop(0.55, 'rgba(255,255,255,0.022)')
-      glow.addColorStop(1, 'rgba(255,255,255,0)')
-      ctx.fillStyle = glow
-      ctx.fillRect(-ry, -ry, 2 * ry, 2 * ry)
-      ctx.restore()
+      if (!page) {
+        ctx.save()
+        ctx.translate(lx, ly)
+        ctx.scale(rx / ry, 1)
+        const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, ry)
+        glow.addColorStop(0, 'rgba(255,255,255,0.05)')
+        glow.addColorStop(0.55, 'rgba(255,255,255,0.022)')
+        glow.addColorStop(1, 'rgba(255,255,255,0)')
+        ctx.fillStyle = glow
+        ctx.fillRect(-ry, -ry, 2 * ry, 2 * ry)
+        ctx.restore()
+      }
 
       // The grid, slid along, rippled, and brighter where the light falls.
       // The light fades smoothly (no bright plateau, no edge), and how far it
@@ -112,7 +137,8 @@ export function PatternBackdrop() {
           const angle = Math.atan2(ny, nx)
           const reach = 1 + 0.22 * Math.sin(3 * angle + 0.11 * drift) + 0.14 * Math.sin(5 * angle - 0.07 * drift + 1.3)
           const lit = Math.exp((-2.2 * (nx * nx + ny * ny)) / (reach * reach))
-          ctx.fillStyle = `rgba(255,255,255,${(0.08 + 0.42 * lit).toFixed(3)})`
+          const a = page ? base * (1.2 + 1.6 * lit) : 0.08 + 0.42 * lit
+          ctx.fillStyle = `rgba(${rgb},${Math.min(1, a).toFixed(3)})`
           ctx.beginPath()
           ctx.arc(x, y, 1.2 + 0.2 * lit, 0, Math.PI * 2)
           ctx.fill()
@@ -169,9 +195,13 @@ export function PatternBackdrop() {
     const onVisible = () => (document.visibilityState === 'visible' ? start() : stop())
     // Its own size, not the window's: the app mounts hidden under the first
     // paint's skeleton, so the canvas starts at zero and grows later.
+    // Resizing a canvas wipes it, so redraw here, before the browser paints,
+    // rather than waiting for the next animation frame: while a window is
+    // being dragged that frame can be late or never come, and the dots
+    // vanished until the drag ended.
     const ro = new ResizeObserver(() => {
       resize()
-      if (still) draw(0)
+      draw(still ? 0 : (performance.now() - t0) / 1000)
     })
     ro.observe(cv)
     start()
@@ -181,12 +211,12 @@ export function PatternBackdrop() {
       ro.disconnect()
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [])
+  }, [page])
 
   return (
-    <div className="pat-backdrop" aria-hidden>
+    <div className={page ? 'pat-backdrop pat-page' : 'pat-backdrop'} aria-hidden>
       <canvas className="pat-canvas" ref={canvas} />
-      <div className="pat-vignette" />
+      {!page && <div className="pat-vignette" />}
     </div>
   )
 }

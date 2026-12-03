@@ -1,7 +1,27 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import { MoonIcon, SunIcon } from './components/icons'
 
-export type Theme = 'light' | 'dark' | 'system'
+/// 'light', 'dark', 'system', or a colour theme's id (`PALETTES`).
+export type Theme = string
+
+/// The colour themes: each is light or dark underneath (`data-theme`) with its
+/// own frame gradient and accent on top (`data-palette`; the tokens are in
+/// styles.css). The same ids as `store::THEMES` and `public/theme.js`.
+export const PALETTES: { id: string; name: string; base: 'light' | 'dark' }[] = [
+  { id: 'ocean', name: 'Ocean', base: 'light' },
+  { id: 'forest', name: 'Forest', base: 'light' },
+  { id: 'sunset', name: 'Sunset', base: 'light' },
+  { id: 'grape', name: 'Grape', base: 'light' },
+  { id: 'rose', name: 'Rose', base: 'light' },
+  { id: 'slate', name: 'Slate', base: 'light' },
+  { id: 'midnight', name: 'Midnight', base: 'dark' },
+  { id: 'nebula', name: 'Nebula', base: 'dark' },
+  { id: 'abyss', name: 'Abyss', base: 'dark' },
+  { id: 'ember', name: 'Ember', base: 'dark' },
+  { id: 'terminal', name: 'Terminal', base: 'dark' },
+]
+
+const known = (t: string | null): t is Theme => t === 'light' || t === 'dark' || t === 'system' || PALETTES.some((p) => p.id === t)
 
 interface ThemeCtx {
   theme: Theme
@@ -19,8 +39,8 @@ function systemDark(): boolean {
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [theme, setThemeState] = useState<Theme>(() => {
     try {
-      const t = localStorage.getItem(KEY) as Theme | null
-      return t === 'light' || t === 'dark' || t === 'system' ? t : 'system'
+      const t = localStorage.getItem(KEY)
+      return known(t) ? t : 'system'
     } catch {
       return 'system'
     }
@@ -34,12 +54,16 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     return () => mq.removeEventListener('change', fn)
   }, [])
 
-  const resolved: 'light' | 'dark' = theme === 'system' ? (sys ? 'dark' : 'light') : theme
+  const palette = PALETTES.find((p) => p.id === theme)
+  const resolved: 'light' | 'dark' = palette ? palette.base : theme === 'dark' || (theme === 'system' && sys) ? 'dark' : 'light'
   useEffect(() => {
     document.documentElement.dataset.theme = resolved
-  }, [resolved])
+    if (palette) document.documentElement.dataset.palette = palette.id
+    else delete document.documentElement.dataset.palette
+  }, [resolved, palette])
 
   const setTheme = (t: Theme) => {
+    if (!known(t)) return
     setThemeState(t)
     try {
       localStorage.setItem(KEY, t)

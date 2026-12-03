@@ -15,6 +15,7 @@ pub mod outreach;
 pub mod mcp_api;
 pub mod crm;
 pub mod contacts;
+pub mod ext_assistant;
 pub mod extension;
 pub mod support;
 
@@ -181,6 +182,7 @@ async fn serve_app(db: Db, addr: &str, with_scheduler: bool) -> Result<()> {
     // Local dispatch: start runs that wait for room, as room opens.
     runner::spawn_local_queue(state.clone());
     billing::spawn_auto_reload(state.db.clone());
+    billing::spawn_signup_credit(state.db.clone());
     // Push plans' new results into connected CRMs (web::crm).
     crm::spawn_sync(state.db.clone());
 

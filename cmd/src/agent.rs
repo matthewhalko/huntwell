@@ -93,7 +93,7 @@ pub fn normalize_model(raw: &str) -> Option<String> {
 /// over huge pages, an enrichment is one short page per row, and drafting is a
 /// text-only call somebody is watching a spinner through. They have different
 /// right answers, and the bill is dominated by the first.
-pub const STAGES: [(&str, &str); 5] = [
+pub const STAGES: [(&str, &str); 6] = [
     ("draft", "model_draft"),
     ("scrape", "model_scrape"),
     ("enrich", "model_enrich"),
@@ -101,7 +101,75 @@ pub const STAGES: [(&str, &str); 5] = [
     // Cold outreach emails, drafted from the website in one call. A direct
     // provider only: the Cursor CLI cannot answer a request in-process.
     ("outreach", "model_outreach"),
+    // Huntwell for Chrome: the assistant that works on the open tab, and the
+    // call that finds a message box the scripts could not. Tool calls over
+    // page outlines, so it wants a model that is good at that. Direct only.
+    ("assistant", "model_assistant"),
 ];
+
+/// The kinds of plan a model can be chosen for separately: (id, name). The
+/// plan kinds, plus `creeper`: a written report in a workspace with the
+/// `creeper` module (an investigative background on a person).
+pub const PLAN_TYPES: [(&str, &str); 5] = [
+    ("prospects", "People and companies"),
+    ("artifacts", "Tables"),
+    ("report", "Written reports"),
+    ("creeper", "Creeper reports"),
+    ("assets", "Files"),
+];
+
+/// The stages a plan of `plan_type` has. A report or a file hunt is drafted
+/// and researched; it has no per-row lookup and no planner.
+pub fn typed_stages(plan_type: &str) -> &'static [&'static str] {
+    match plan_type {
+        "prospects" | "artifacts" => &["draft", "scrape", "enrich", "planner"],
+        _ => &["draft", "scrape"],
+    }
+}
+
+/// Every place a model can be chosen: (key, settings key, stage). The key is
+/// the stage alone for the choice that covers every plan (`scrape`), or
+/// `type.stage` for one kind of plan (`report.scrape`). The same keys are used
+/// for the installation (`control_setting`) and for one workspace
+/// (`account.stage_models`).
+pub fn model_slots() -> Vec<(String, String, &'static str)> {
+    let mut out: Vec<(String, String, &'static str)> = STAGES.iter().map(|(stage, key)| (stage.to_string(), key.to_string(), *stage)).collect();
+    for (plan_type, _) in PLAN_TYPES {
+        for stage in typed_stages(plan_type) {
+            out.push((format!("{plan_type}.{stage}"), format!("model_{plan_type}_{stage}"), stage));
+        }
+    }
+    out
+}
+
+/// The stage a slot key is for: `report.scrape` → `scrape`.
+pub fn slot_stage(key: &str) -> &str {
+    key.rsplit('.').next().unwrap_or(key)
+}
+
+/// Which [`PLAN_TYPES`] entry a plan is.
+pub fn plan_type_of(kind: &str, creeper: bool) -> &'static str {
+    match kind {
+        "artifacts" => "artifacts",
+        "assets" => "assets",
+        "report" if creeper => "creeper",
+        "report" => "report",
+        _ => "prospects",
+    }
+}
+
+/// `models` (keyed as [`model_slots`]) as one stage → model map for a plan of
+/// `plan_type`: its own choice for a stage where there is one, else the one
+/// for every plan. What a run pins.
+pub fn models_for_plan_type(models: &HashMap<String, String>, plan_type: &str) -> HashMap<String, String> {
+    let mut out: HashMap<String, String> = models.iter().filter(|(k, _)| !k.contains('.')).map(|(k, v)| (k.clone(), v.clone())).collect();
+    for stage in typed_stages(plan_type) {
+        if let Some(v) = models.get(&format!("{plan_type}.{stage}")).filter(|v| !v.trim().is_empty()) {
+            out.insert(stage.to_string(), v.clone());
+        }
+    }
+    out
+}
 
 /// Models chosen in the admin console, loaded once per process.
 ///
@@ -146,20 +214,60 @@ pub fn stage_models_now() -> HashMap<String, String> {
     STAGE_MODELS.read().ok().and_then(|m| m.clone()).unwrap_or_default()
 }
 
+thread_local! {
+    /// The models in force for the workspace this thread is working for.
+    static WORKSPACE_MODELS: std::cell::RefCell<Option<HashMap<String, String>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Run `work` with `models` (a workspace's models in force,
+/// `store::stage_models_for`) answering [`stage_model`] on this thread.
+///
+/// For a process that serves every workspace at once (the website, the
+/// planning service), where the process-wide choices cannot be one
+/// workspace's. A draft runs start to finish on one blocking thread, so the
+/// thread is the right scope; a run is its own process and pins instead.
+pub fn with_workspace_models<T>(models: HashMap<String, String>, work: impl FnOnce() -> T) -> T {
+    struct Clear;
+    impl Drop for Clear {
+        fn drop(&mut self) {
+            WORKSPACE_MODELS.with(|m| *m.borrow_mut() = None);
+        }
+    }
+    WORKSPACE_MODELS.with(|m| *m.borrow_mut() = Some(models));
+    let _clear = Clear;
+    work()
+}
+
 /// The model for one stage, or `None` for the CLI default.
 ///
-/// Order: what the admin set, then the per-stage environment override (the
-/// escape hatch on a box that cannot reach the console), then nothing.
+/// Order: the workspace this thread is working for, when it said
+/// ([`with_workspace_models`]); what the admin set; then the per-stage
+/// environment override (the escape hatch on a box that cannot reach the
+/// console); then nothing.
 pub fn stage_model(stage: &str) -> Option<String> {
+    let scoped = WORKSPACE_MODELS.with(|m| m.borrow().as_ref().map(|m| m.get(stage).cloned()));
+    if let Some(found) = scoped {
+        // The scoped map is the whole answer for its workspace: global choices
+        // are already merged into it.
+        if let Some(m) = found.as_deref().and_then(normalize_model) {
+            return Some(m);
+        }
+        return env_stage_model(stage);
+    }
     if let Some(m) = STAGE_MODELS.read().ok().and_then(|g| g.as_ref().and_then(|m| m.get(stage).cloned())) {
         if let Some(m) = normalize_model(&m) {
             return Some(m);
         }
     }
-    std::env::var(format!("HUNTWELL_{}_MODEL", stage.to_uppercase()))
-        .ok()
-        .as_deref()
-        .and_then(normalize_model)
+    env_stage_model(stage)
+}
+
+/// `HUNTWELL_<STAGE>_MODEL`, for a stage; a `type.stage` key has none.
+fn env_stage_model(stage: &str) -> Option<String> {
+    if stage.contains('.') {
+        return None;
+    }
+    std::env::var(format!("HUNTWELL_{}_MODEL", stage.to_uppercase())).ok().as_deref().and_then(normalize_model)
 }
 
 /// Every model id the CLI reports, newest-listed first.
@@ -191,6 +299,12 @@ pub fn available_models() -> Vec<serde_json::Value> {
 /// the model a scrape needs.
 pub fn draft_model() -> Option<String> {
     stage_model("draft")
+}
+
+/// The model that drafts a plan of `plan_type` ([`PLAN_TYPES`]): the choice
+/// for that kind of plan, else the ordinary draft model.
+pub fn draft_model_for(plan_type: &str) -> Option<String> {
+    stage_model(&format!("{plan_type}.draft")).or_else(draft_model)
 }
 
 /// Prepended to every prompt this module sends.
@@ -1600,6 +1714,63 @@ mod tests {
 #[cfg(test)]
 mod stage_model_tests {
     use super::*;
+
+    #[test]
+    fn a_workspaces_own_models_answer_only_while_its_work_runs() {
+        let scoped: HashMap<String, String> = [("draft".to_string(), "openai:gpt-own".to_string())].into();
+        let inside = with_workspace_models(scoped, || (stage_model("draft"), stage_model("planner")));
+        assert_eq!(inside.0.as_deref(), Some("openai:gpt-own"));
+        // A stage the map does not name is the default, not another workspace's.
+        assert_eq!(inside.1, None);
+        // And nothing of it is left on the thread afterwards.
+        let left = WORKSPACE_MODELS.with(|m| m.borrow().is_some());
+        assert!(!left);
+        // Another thread never sees it.
+        let other: HashMap<String, String> = [("draft".to_string(), "openai:gpt-own".to_string())].into();
+        with_workspace_models(other, || {
+            let seen = std::thread::spawn(|| WORKSPACE_MODELS.with(|m| m.borrow().is_some())).join().unwrap();
+            assert!(!seen);
+        });
+    }
+
+    #[test]
+    fn a_kind_of_plan_can_have_its_own_model_for_a_stage() {
+        let m: HashMap<String, String> = [
+            ("scrape", "gemini:everyone"),
+            ("enrich", "gemini:lookup"),
+            ("report.scrape", "openai:reports"),
+            ("creeper.scrape", "openrouter:vendor/deep"),
+            ("creeper.draft", "openrouter:vendor/writer"),
+            ("report.draft", " "),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let report = models_for_plan_type(&m, "report");
+        assert_eq!(report["scrape"], "openai:reports");
+        assert_eq!(report.get("draft"), None, "an empty choice is no choice");
+        let creeper = models_for_plan_type(&m, "creeper");
+        assert_eq!((creeper["scrape"].as_str(), creeper["draft"].as_str()), ("openrouter:vendor/deep", "openrouter:vendor/writer"));
+        // A general search is untouched by the reports' choices.
+        let search = models_for_plan_type(&m, "prospects");
+        assert_eq!((search["scrape"].as_str(), search["enrich"].as_str()), ("gemini:everyone", "gemini:lookup"));
+        assert!(search.keys().all(|k| !k.contains('.')));
+
+        assert_eq!(plan_type_of("report", true), "creeper");
+        assert_eq!(plan_type_of("report", false), "report");
+        assert_eq!(plan_type_of("prospects", true), "prospects");
+        assert_eq!(plan_type_of("", false), "prospects");
+        // Every slot has its own settings key, and a typed one names a real stage.
+        let slots = model_slots();
+        let mut keys: Vec<&String> = slots.iter().map(|(_, k, _)| k).collect();
+        keys.sort();
+        let n = keys.len();
+        keys.dedup();
+        assert_eq!(keys.len(), n);
+        assert!(slots.iter().all(|(key, _, stage)| slot_stage(key) == *stage && STAGES.iter().any(|(s, _)| s == stage)));
+        assert!(slots.iter().any(|(key, setting, _)| key == "creeper.scrape" && setting == "model_creeper_scrape"));
+        assert!(!slots.iter().any(|(key, _, _)| key == "report.enrich"), "a report has no lookup stage");
+    }
 
     #[test]
     fn every_stage_has_a_settings_key_and_they_are_unique() {

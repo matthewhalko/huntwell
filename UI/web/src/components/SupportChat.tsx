@@ -1,4 +1,5 @@
 import React from 'react'
+import { BrandMark } from './icons'
 import { useLocation } from 'react-router-dom'
 import { api, ApiError } from '../api'
 import { useAuth } from '../auth'
@@ -158,7 +159,9 @@ export default function SupportChat() {
         if (signed) {
           const q = new URLSearchParams()
           if (viewId !== null) q.set('id', String(viewId))
-          if (seen) q.set('open', '1')
+          // 'true', not '1': the server reads a boolean, and '1' was a 400 on
+          // every poll, so no reply ever arrived while the chat was open.
+          if (seen) q.set('open', 'true')
           const r = await api.get<{ conversation: Conversation | null }>(`/api/support/mine${q.toString() ? '?' + q.toString() : ''}`)
           setConv(r.conversation)
         } else if (token) {
@@ -399,9 +402,7 @@ export default function SupportChat() {
           <header className="support-head">
             <div>
               <div className="support-title">
-                <span className="grad-text" aria-hidden>
-                  ✦
-                </span>{' '}
+                <BrandMark />{' '}
                 Huntwell support
               </div>
             </div>
@@ -444,8 +445,12 @@ export default function SupportChat() {
                   </svg>
                 </button>
               )}
-              <button type="button" className="support-x" onClick={() => setOpen(false)} aria-label="Close chat">
-                ×
+              {/* Minimize, not an X: the chat stays open behind the bubble,
+                  and an X reads as ending the conversation. */}
+              <button type="button" className="support-act" onClick={() => setOpen(false)} title="Minimize" aria-label="Minimize chat">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden>
+                  <path d="M5 18h14" />
+                </svg>
               </button>
             </div>
           </header>

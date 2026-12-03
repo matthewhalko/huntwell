@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import { api, Effort, EFFORTS, Plan } from '../api'
 import { Field, useToast } from '../components/ui'
 import { ColumnsEditor, newCol, PlanAskCol } from '../components/PlanAskOptions'
+import { MustHave } from '../components/MustHave'
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
@@ -9,16 +10,20 @@ const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
  * Everything about a plan a person owns: what to call it, what they asked for,
  * how many results to aim for, and when it should run itself.
  *
- * Changing what it looks for rebuilds it: saved with "Rebuild" on, the planner
- * recreates the plan from the new description exactly as it did when the plan
- * was made — optionally with a new title too.
+ * Changing what it looks for (the description, or the columns beyond their
+ * order) always rebuilds it: the planner recreates the plan from the new
+ * description exactly as it did when the plan was made — optionally with a
+ * new title too. There is no choice to save a new description without one;
+ * a plan that says one thing and searches for another is a trap.
+ *
+ * The must-haves (`MustHave`) save as they are flipped, not with the form.
  *
  * What is deliberately absent: the scrape, enrich and planner prompts, the
  * field mapping and the dedupe key. Those are drafted by the agent, live only
  * on the server, and are never sent to a browser — so there is nothing here to
  * get wrong, and nothing to leak.
  */
-export function PlanSettings({ plan, onSaved }: { plan: Plan; onSaved: (p: Plan) => void }) {
+export function PlanSettings({ plan, onSaved, onRequire }: { plan: Plan; onSaved: (p: Plan) => void; onRequire?: (p: Plan) => void }) {
   const toast = useToast()
   const [name, setName] = useState(plan.Source)
   const [description, setDescription] = useState(plan.Description)
@@ -42,11 +47,8 @@ export function PlanSettings({ plan, onSaved }: { plan: Plan; onSaved: (p: Plan)
   const colsReordered = hasCols && !colsChanged && before.join('\u0001') !== after.join('\u0001')
   const described = description.trim() !== (plan.Description || '').trim()
   const renamed = name.trim() !== (plan.Source || '').trim()
-  // Rebuilding follows the description: on as soon as it changes, and the
-  // person can still turn it off (or on, to rebuild an unchanged plan).
-  const [rebuildChoice, setRebuildChoice] = useState<boolean | null>(null)
-  // Changed columns cannot be saved without one, so it is on and stays on.
-  const rebuild = colsChanged || (rebuildChoice ?? described)
+  // A new description or changed columns always rebuild; nothing else does.
+  const rebuild = colsChanged || described
   const [retitleChoice, setRetitle] = useState(false)
   // A name typed here is theirs; asking for a new one would overwrite it.
   const retitle = rebuild && retitleChoice && !renamed
@@ -125,26 +127,15 @@ export function PlanSettings({ plan, onSaved }: { plan: Plan; onSaved: (p: Plan)
           </div>
         </Field>
       )}
-      <div className="rebuild-box">
-        <label className="check" title={colsChanged ? 'Changed columns need a rebuild' : undefined}>
-          <input type="checkbox" checked={rebuild} disabled={colsChanged} onChange={(e) => setRebuildChoice(e.target.checked)} /> Rebuild the
-          plan from this description{hasCols ? ' and these columns' : ''}
-          {colsChanged ? ' (needed — the columns changed)' : ''}
-        </label>
-        <p className="muted sm">
-          {rebuild
-            ? hasCols
-              ? 'Huntwell recreates the plan from scratch with your columns, in this order: what it finds and how it searches for each. Your target, effort, schedule and alerts stay as set. Results already found are kept; a renamed column starts empty for them.'
-              : 'Huntwell recreates the plan from scratch, the same way it did when you made it: what it finds, the columns and how it searches. Your target, effort, schedule and alerts stay as set. Results already found are kept.'
-            : 'Off: only the settings on this page change; the plan searches the way it already does.'}
-        </p>
-        {rebuild && (
+      {rebuild && (
+        <div className="rebuild-box">
           <label className="check" title={renamed ? 'You changed the name above, so it is kept' : undefined}>
             <input type="checkbox" checked={retitle} disabled={renamed} onChange={(e) => setRetitle(e.target.checked)} /> Also give it a new
             title{renamed ? ' (you changed the name, so yours is kept)' : ''}
           </label>
-        )}
-      </div>
+        </div>
+      )}
+      <MustHave plan={plan} onSaved={onRequire} />
       <Field label="Target results each run" hint="0 means keep going until the search runs dry.">
         <input type="number" min={0} max={500} value={target} onChange={(e) => setTarget(+e.target.value)} style={{ width: 140 }} />
       </Field>

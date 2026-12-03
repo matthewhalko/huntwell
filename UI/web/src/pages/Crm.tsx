@@ -10,12 +10,30 @@ import { PageSkeleton, useLoadView } from '../components/Skeleton'
 
 /// The built-in CRM (the `crm` module): everyone a workspace is working with,
 /// what stage each is at, and a log of what happened with them. Contacts come
-/// from search results (Import, or "Add to CRM" on a result) or by hand.
-
-const STAGE_BADGE: Record<string, string> = { lead: '', contacted: 'info', qualified: 'warn', customer: 'ok', lost: 'bad' }
+/// from search results (Import, or "Add to CRM" on a result) or by hand. The
+/// stages are the workspace's own (the Stages dialog): names, order, colours.
 
 export function StageBadge({ stage, stages }: { stage: string; stages: CrmOption[] }) {
-  return <Badge kind={STAGE_BADGE[stage] ?? ''}>{stages.find((s) => s.id === stage)?.label ?? stage}</Badge>
+  const s = stages.find((x) => x.id === stage)
+  return <Badge kind={s?.tone ?? ''}>{s?.label ?? stage}</Badge>
+}
+
+/// A stage's colour as a dot, for a dropdown row.
+function StageDot({ tone }: { tone?: string }) {
+  return <span className="stage-dot" data-tone={tone ?? ''} aria-hidden />
+}
+
+/// A contact's stage as a dropdown: every stage with its colour.
+function StagePicker({ value, stages, onChange, className }: { value: string; stages: CrmOption[]; onChange: (v: string) => void; className?: string }) {
+  return (
+    <Picker
+      className={className}
+      value={value}
+      onChange={onChange}
+      searchFrom={13}
+      options={stages.map((s) => ({ value: s.id, label: s.label, icon: <StageDot tone={s.tone} /> }))}
+    />
+  )
 }
 
 /// Today as YYYY-MM-DD in this browser's zone, to compare follow-up dates with.
@@ -58,12 +76,31 @@ export default function Crm() {
   const [q, setQ] = useState('')
   const [importing, setImporting] = useState(false)
   const [adding, setAdding] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [limits, setLimits] = useState<{ tones: string[]; max: number }>({ tones: [''], max: 12 })
+  const toast = useToast()
   const load = () =>
-    api.get<{ contacts: Contact[]; stages: CrmOption[]; counts: Record<string, number> }>('/api/contacts').then((r) => {
+    api.get<{ contacts: Contact[]; stages: CrmOption[]; counts: Record<string, number>; tones: string[]; max_stages: number }>('/api/contacts').then((r) => {
       setContacts(r.contacts)
       setStages(r.stages)
       setCounts(r.counts)
+      setLimits({ tones: r.tones, max: r.max_stages })
     })
+  // One click in the list: shown at once, put back if the save fails.
+  const move = async (c: Contact, to: string) => {
+    if (to === c.stage) return
+    const swap = (stage: string) => setContacts((cs) => (cs ?? []).map((x) => (x.contact_id === c.contact_id ? { ...x, stage } : x)))
+    const shift = (from: string, dest: string) => setCounts((n) => ({ ...n, [from]: Math.max(0, (n[from] ?? 0) - 1), [dest]: (n[dest] ?? 0) + 1 }))
+    swap(to)
+    shift(c.stage, to)
+    try {
+      await api.put(`/api/contacts/${c.contact_id}/stage`, { stage: to })
+    } catch (e: any) {
+      swap(c.stage)
+      shift(to, c.stage)
+      toast(e.message, true)
+    }
+  }
   useEffect(() => {
     if (on) load().catch(() => setContacts([]))
   }, [on])
@@ -75,7 +112,8 @@ export default function Crm() {
     return (contacts ?? []).filter(
       (c) =>
         (!stage || c.stage === stage) &&
-        (!needle || [c.name, c.company, c.email, c.title, c.source_plan].some((v) => v.toLowerCase().includes(needle))),
+        (!needle ||
+          [c.name, c.company, c.email, c.title, c.phone, c.location, c.website, c.linkedin, c.notes, c.source_plan].some((v) => (v ?? '').toLowerCase().includes(needle))),
     )
   }, [contacts, stage, q])
 
@@ -93,8 +131,16 @@ export default function Crm() {
       {
         field: 'stage',
         headerName: 'Stage',
-        width: 130,
-        cellRenderer: (p: { value: string }) => <StageBadge stage={p.value} stages={stages} />,
+        width: 170,
+        // On a phone the row is a card that opens the contact: a badge there.
+        cellRenderer: (p: { value: string; data?: Contact }) =>
+          write && !narrow && p.data ? (
+            <div className="stage-cell" onClick={(e) => e.stopPropagation()}>
+              <StagePicker value={p.value} stages={stages} onChange={(v) => move(p.data!, v)} />
+            </div>
+          ) : (
+            <StageBadge stage={p.value} stages={stages} />
+          ),
       },
       { field: 'email', headerName: 'Email', flex: 1.3, hide: narrow, valueFormatter: (p) => p.value || '—' },
       {
@@ -113,7 +159,7 @@ export default function Crm() {
       },
       { field: 'source_plan', headerName: 'From', flex: 1, hide: narrow, valueFormatter: (p) => p.value || 'Added by hand' },
     ],
-    [stages, narrow],
+    [stages, narrow, write],
   )
 
   const view = useLoadView(contacts !== null)
@@ -121,13 +167,22 @@ export default function Crm() {
   const total = Object.values(counts).reduce((a, b) => a + b, 0)
   return (
     <>
-      <div className="page-head">
-        <div>
-          <h1>CRM</h1>
-          <div className="sub">The people you're working with, where each one stands, and what happened with them.</div>
+      <div className="page-head crm-head">
+        <div className="crm-find">
+          <input type="search" aria-label="Search contacts" placeholder="Search contacts" value={q} onChange={(e) => setQ(e.target.value)} autoFocus={!narrow} />
+          <Picker
+            className="crm-stage-filter"
+            value={stage}
+            onChange={setStage}
+            searchFrom={13}
+            options={[{ value: '', label: 'All stages', detail: String(total) }, ...stages.map((s) => ({ value: s.id, label: s.label, detail: String(counts[s.id] ?? 0) }))]}
+          />
         </div>
         {write && (
           <div className="row">
+            <button className="btn" onClick={() => setEditing(true)}>
+              Stages
+            </button>
             <button className="btn" onClick={() => setImporting(true)}>
               Import from a plan
             </button>
@@ -144,25 +199,37 @@ export default function Crm() {
         <Empty title="No contacts yet">
           Bring in the people a search plan found with <b>Import from a plan</b>, choose <b>Add to CRM</b> on any result, or add someone by hand.
         </Empty>
+      ) : shown.length === 0 ? (
+        <Empty title="No contacts match">
+          <button
+            className="btn sm"
+            onClick={() => {
+              setQ('')
+              setStage('')
+            }}
+          >
+            Clear search
+          </button>
+        </Empty>
       ) : (
-        <>
-          <div className="row contact-filters">
-            <div className="seg small" role="tablist" aria-label="Stage">
-              <button className={stage === '' ? 'active' : ''} onClick={() => setStage('')}>
-                All {total}
-              </button>
-              {stages.map((s) => (
-                <button key={s.id} className={stage === s.id ? 'active' : ''} onClick={() => setStage(s.id)}>
-                  {s.label} {counts[s.id] ?? 0}
-                </button>
-              ))}
-            </div>
-            <input type="search" className="head-filter" placeholder="Search name, company, email…" value={q} onChange={(e) => setQ(e.target.value)} />
-          </div>
-          <Grid rows={shown} columns={columns} getRowId={(c) => String(c.contact_id)} onRowClick={(c) => nav(`/app/crm/${c.contact_id}`)} />
-        </>
+        <Grid rows={shown} columns={columns} getRowId={(c) => String(c.contact_id)} onRowClick={(c) => nav(`/app/crm/${c.contact_id}`)} />
       )}
 
+      {editing && (
+        <StagesDialog
+          stages={stages}
+          counts={counts}
+          tones={limits.tones}
+          max={limits.max}
+          onClose={() => setEditing(false)}
+          onSaved={() => {
+            setEditing(false)
+            // A removed stage must not stay chosen in the filter.
+            setStage('')
+            load()
+          }}
+        />
+      )}
       {importing && (
         <ImportDialog
           onClose={() => setImporting(false)}
@@ -229,6 +296,113 @@ export function AddToCrm({ prospectId, artifactId }: { prospectId?: number; arti
   )
 }
 
+type StageDraft = { key: number; id: string; label: string; tone: string }
+
+/// The workspace's pipeline: rename, recolour, reorder, add and remove stages.
+function StagesDialog({
+  stages,
+  counts,
+  tones,
+  max,
+  onClose,
+  onSaved,
+}: {
+  stages: CrmOption[]
+  counts: Record<string, number>
+  tones: string[]
+  max: number
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const toast = useToast()
+  const confirm = useConfirm()
+  const [rows, setRows] = useState<StageDraft[]>(() => stages.map((s, i) => ({ key: i, id: s.id, label: s.label, tone: s.tone ?? '' })))
+  const [next, setNext] = useState(stages.length)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState('')
+  const patch = (key: number, p: Partial<StageDraft>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...p } : r)))
+  const shift = (i: number, by: number) =>
+    setRows((rs) => {
+      const j = i + by
+      if (j < 0 || j >= rs.length) return rs
+      const out = rs.slice()
+      ;[out[i], out[j]] = [out[j], out[i]]
+      return out
+    })
+  const add = () => {
+    setRows((rs) => [...rs, { key: next, id: '', label: '', tone: '' }])
+    setNext(next + 1)
+  }
+  const save = async () => {
+    setErr('')
+    // People at a stage being removed move to the first stage: say so first.
+    const gone = stages.filter((s) => !rows.some((r) => r.id === s.id) && (counts[s.id] ?? 0) > 0)
+    const n = gone.reduce((a, s) => a + (counts[s.id] ?? 0), 0)
+    if (n > 0) {
+      const first = rows[0]?.label.trim() || 'the first stage'
+      const ok = await confirm({
+        title: `Remove ${gone.map((s) => s.label).join(', ')}?`,
+        body: `${n} contact${n === 1 ? '' : 's'} there will move to ${first}.`,
+        confirm: 'Remove and move',
+      })
+      if (!ok) return
+    }
+    setBusy(true)
+    try {
+      await api.put('/api/contacts/stages', { stages: rows.map((r) => ({ id: r.id, label: r.label, tone: r.tone })) })
+      toast('Stages saved')
+      onSaved()
+    } catch (e: any) {
+      setErr(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal title="Stages" onClose={onClose}>
+      {err && <div className="error">{err}</div>}
+      <ol className="stage-rows">
+        {rows.map((r, i) => (
+          <li key={r.key}>
+            <div className="stage-order">
+              <button className="iconbtn" disabled={i === 0} onClick={() => shift(i, -1)} aria-label={`Move ${r.label || 'stage'} up`}>
+                ↑
+              </button>
+              <button className="iconbtn" disabled={i === rows.length - 1} onClick={() => shift(i, 1)} aria-label={`Move ${r.label || 'stage'} down`}>
+                ↓
+              </button>
+            </div>
+            <input type="text" value={r.label} maxLength={40} placeholder="Stage name" aria-label="Stage name" autoFocus={!r.id && !r.label} onChange={(e) => patch(r.key, { label: e.target.value })} />
+            <div className="stage-tones" role="radiogroup" aria-label="Colour">
+              {tones.map((t) => (
+                <button key={t} className={'stage-tone' + (r.tone === t ? ' on' : '')} data-tone={t} role="radio" aria-checked={r.tone === t} aria-label={TONE_NAME[t] ?? t} title={TONE_NAME[t] ?? t} onClick={() => patch(r.key, { tone: t })} />
+              ))}
+            </div>
+            <button className="iconbtn" disabled={rows.length === 1} onClick={() => setRows((rs) => rs.filter((x) => x.key !== r.key))} aria-label={`Remove ${r.label || 'stage'}`}>
+              ✕
+            </button>
+          </li>
+        ))}
+      </ol>
+      <div className="row between">
+        <button className="btn sm" disabled={rows.length >= max} onClick={add}>
+          + Add stage
+        </button>
+        <div className="row">
+          <button className="btn ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btn primary" disabled={busy || rows.some((r) => !r.label.trim())} onClick={save}>
+            {busy ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+const TONE_NAME: Record<string, string> = { '': 'Grey', info: 'Blue', warn: 'Amber', ok: 'Green', bad: 'Red' }
+
 function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const toast = useToast()
   const [plans, setPlans] = useState<PlanSummary[] | null>(null)
@@ -274,7 +448,7 @@ function ImportDialog({ onClose, onDone }: { onClose: () => void; onDone: () => 
   )
 }
 
-const EMPTY_FIELDS = { name: '', email: '', phone: '', title: '', company: '', website: '', linkedin: '', location: '', notes: '', stage: 'lead', follow_up_on: null as string | null }
+const EMPTY_FIELDS = { name: '', email: '', phone: '', title: '', company: '', website: '', linkedin: '', location: '', notes: '', stage: '', follow_up_on: null as string | null }
 type Fields = typeof EMPTY_FIELDS
 
 function fieldsOf(c: Contact): Fields {
@@ -476,14 +650,6 @@ export function ContactPage() {
         </div>
       </div>
 
-      <div className="seg contact-stages" role="radiogroup" aria-label="Stage">
-        {d.stages.map((s) => (
-          <button key={s.id} className={f.stage === s.id ? 'active' : ''} disabled={!write || saving} onClick={() => setStage(s.id)} aria-checked={f.stage === s.id} role="radio">
-            {s.label}
-          </button>
-        ))}
-      </div>
-
       <div className="two contact-page">
         <div className="card">
           <h3 style={{ marginTop: 0 }}>Activity</h3>
@@ -546,6 +712,9 @@ export function ContactPage() {
         <div className="card">
           <h3 style={{ marginTop: 0 }}>Details</h3>
           <fieldset disabled={!write} className="contact-fields">
+            <Field label="Stage">
+              {write ? <StagePicker value={f.stage} stages={d.stages} onChange={setStage} /> : <StageBadge stage={c.stage} stages={d.stages} />}
+            </Field>
             <Field label="Follow up on">
               <input type="date" value={f.follow_up_on ?? ''} onChange={set('follow_up_on')} />
             </Field>

@@ -123,12 +123,36 @@ pub async fn instance_exists(remote: &str, instance: &str) -> bool {
     query(remote, &format!("/1.0/instances/{instance}")).await.is_ok()
 }
 
-/// Running | Stopped | Frozen | Error, as Incus reports it.
-pub async fn instance_status(remote: &str, instance: &str) -> Option<String> {
-    query(remote, &format!("/1.0/instances/{instance}"))
-        .await
-        .ok()
-        .and_then(|v| v["status"].as_str().map(String::from))
+/// What a host said when asked about an instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Seen {
+    /// Running | Stopped | Frozen | Error, as Incus reports it.
+    Status(String),
+    /// Incus answered, and it has no such instance.
+    Gone,
+    /// Incus did not answer (restarting, unreachable, timed out). Says nothing
+    /// about the instance: its VM keeps running while the daemon restarts.
+    Unknown,
+}
+
+/// Ask a host about one instance. Only Incus's own "not found" counts as gone:
+/// an unattended upgrade restarts the daemon several times in a minute, and a
+/// question asked in one of those gaps used to mark a healthy worker VM
+/// "Failed — no longer exists", for good.
+pub async fn instance_seen(remote: &str, instance: &str) -> Seen {
+    match query(remote, &format!("/1.0/instances/{instance}")).await {
+        Ok(v) => v["status"].as_str().map(|s| Seen::Status(s.to_string())).unwrap_or(Seen::Unknown),
+        Err(e) => seen_from_error(&format!("{e:#}")),
+    }
+}
+
+fn seen_from_error(err: &str) -> Seen {
+    let e = err.to_lowercase();
+    if e.contains("instance not found") || e.contains("not found") && !e.contains("remote") {
+        Seen::Gone
+    } else {
+        Seen::Unknown
+    }
 }
 
 /// Run a command inside an instance; stdout on success.
@@ -227,6 +251,23 @@ fn random_suffix() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_incus_saying_not_found_means_the_instance_is_gone() {
+        assert_eq!(seen_from_error("incus query yak-01:/1.0/instances/hw-w1 failed: Error: Instance not found"), Seen::Gone);
+        assert_eq!(seen_from_error("incus query … failed: Error: Failed to fetch instance \"hw-w1\" in project \"default\": Instance not found"), Seen::Gone);
+        // The daemon restarting, or the server unreachable: nothing is known.
+        for e in [
+            "incus query … failed: Error: Get \"https://10.0.0.2:8443/1.0/instances/hw-w1\": dial tcp 10.0.0.2:8443: connect: connection refused",
+            "incus query … failed: Error: Get \"https://10.0.0.2:8443/1.0\": EOF",
+            "incus query … failed: Error: context deadline exceeded",
+            "incus query … failed: Error: The remote \"yak-01\" doesn't exist",
+            "incus query /1.0/instances/hw-w1: not JSON",
+        ] {
+            assert_eq!(seen_from_error(e), Seen::Unknown, "{e}");
+        }
+    }
+
 
     #[test]
     fn a_trust_token_never_reaches_an_error_message() {

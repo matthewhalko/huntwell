@@ -67,6 +67,63 @@ async fn local_room_for(state: &App, account_id: i64) -> bool {
     active.len() < local_max_runs() && !(runs_share_a_browser() && active.values().any(|a| a.account_id == account_id))
 }
 
+/// Every check a run has to pass, then the run itself as a `queued` row. The
+/// website starts it from here (`start`); the admin, which has no runner of
+/// its own, stops here (an operator starting a workspace's plan for them):
+/// the placement loop, or the website's local queue, picks a queued run up.
+/// The workspace is billed for it like any other run, so it is held to the
+/// same card and credit rules.
+pub async fn queue(db: &crate::store::Db, account_id: i64, plan_id: i64, trigger: &str, args: RunArgs) -> Result<i64> {
+    let plan = store::get_plan(db, account_id, plan_id)
+        .await?
+        .ok_or_else(|| anyhow!("plan not found"))?;
+    if let Err(why) = store::plan_ready(&plan) {
+        anyhow::bail!("{why} — the plan cannot run yet");
+    }
+    if let Some(active) = store::active_execution_for_plan(db, plan_id).await? {
+        anyhow::bail!("plan is already running (run #{})", active.execution_id);
+    }
+    // A run costs money to execute, so it needs someone to bill and prepaid
+    // credits to spend. Checked here — the single point every run passes
+    // through — so the manual "Go now", a scheduled run and an API-key run
+    // are all held to it, not just the button the UI happens to gate.
+    let has_card = if crate::config::is_production() {
+        store::has_real_payment_method(db, account_id).await?
+    } else {
+        store::has_payment_method(db, account_id).await?
+    };
+    // Free credit from an operator is spent without a card; the card is asked
+    // for once it is gone (store::spends_free_credit).
+    if !has_card && !store::spends_free_credit(db, account_id).await? {
+        if store::has_granted_credit(db, account_id).await? {
+            anyhow::bail!("your free credit is used up — add a card in Usage & billing to keep running searches");
+        }
+        anyhow::bail!("no payment method on file — add a card in Usage & billing to start a run");
+    }
+    if store::account_over_budget(db, account_id).await? {
+        anyhow::bail!("no credits remaining — buy credits in Usage & billing to start a run");
+    }
+    let cdp = cdp_port_for(account_id);
+    let args_json = serde_json::to_value(&args)?;
+    // Postgres holds the one-run-per-plan rule too; losing that race reads
+    // the same as the check above rather than as a database error.
+    let execution_id = match store::create_execution(db, account_id, plan_id, trigger, &args_json, cdp).await {
+        Ok(id) => id,
+        Err(e) if format!("{e:#}").contains("execution_one_active_per_plan_idx") => anyhow::bail!("plan is already running"),
+        Err(e) => return Err(e),
+    };
+    // Published here, before the dispatch branches, so every mode announces a
+    // queued run identically — a listener should not have to know whether this
+    // deployment forks a child or waits for a worker slot.
+    crate::bus::publish(
+        crate::bus::subject::RUN_QUEUED,
+        Some(account_id),
+        serde_json::json!({ "execution_id": execution_id, "plan_id": plan_id, "trigger": trigger }),
+    )
+    .await;
+    Ok(execution_id)
+}
+
 /// Creates the Run row and starts it — or queues it when there is no room.
 ///
 /// An account may run many plans at once; only the same plan twice is
@@ -81,53 +138,7 @@ async fn local_room_for(state: &App, account_id: i64) -> bool {
 /// most one unbilled agent turn per running plan — never a charge past zero.
 pub async fn start(state: &App, account_id: i64, plan_id: i64, trigger: &str, args: RunArgs) -> Result<i64> {
     let _gate = state.start_gate.lock().await;
-    let plan = store::get_plan(&state.db, account_id, plan_id)
-        .await?
-        .ok_or_else(|| anyhow!("plan not found"))?;
-    if let Err(why) = store::plan_ready(&plan) {
-        anyhow::bail!("{why} — the plan cannot run yet");
-    }
-    if let Some(active) = store::active_execution_for_plan(&state.db, plan_id).await? {
-        anyhow::bail!("plan is already running (run #{})", active.execution_id);
-    }
-    // A run costs money to execute, so it needs someone to bill and prepaid
-    // credits to spend. Checked here — the single point every run passes
-    // through — so the manual "Go now", a scheduled run and an API-key run
-    // are all held to it, not just the button the UI happens to gate.
-    let has_card = if crate::config::is_production() {
-        store::has_real_payment_method(&state.db, account_id).await?
-    } else {
-        store::has_payment_method(&state.db, account_id).await?
-    };
-    // Free credit from an operator is spent without a card; the card is asked
-    // for once it is gone (store::spends_free_credit).
-    if !has_card && !store::spends_free_credit(&state.db, account_id).await? {
-        if store::has_granted_credit(&state.db, account_id).await? {
-            anyhow::bail!("your free credit is used up — add a card in Usage & billing to keep running searches");
-        }
-        anyhow::bail!("no payment method on file — add a card in Usage & billing to start a run");
-    }
-    if store::account_over_budget(&state.db, account_id).await? {
-        anyhow::bail!("no credits remaining — buy credits in Usage & billing to start a run");
-    }
-    let cdp = cdp_port_for(account_id);
-    let args_json = serde_json::to_value(&args)?;
-    // Postgres holds the one-run-per-plan rule too; losing that race reads
-    // the same as the check above rather than as a database error.
-    let execution_id = match store::create_execution(&state.db, account_id, plan_id, trigger, &args_json, cdp).await {
-        Ok(id) => id,
-        Err(e) if format!("{e:#}").contains("execution_one_active_per_plan_idx") => anyhow::bail!("plan is already running"),
-        Err(e) => return Err(e),
-    };
-    // Published here, before the dispatch branches, so every mode announces a
-    // queued run identically — a listener should not have to know whether this
-    // deployment forks a child or waits for a worker slot.
-    crate::bus::publish(
-        crate::bus::subject::RUN_QUEUED,
-        Some(account_id),
-        serde_json::json!({ "execution_id": execution_id, "plan_id": plan_id, "trigger": trigger }),
-    )
-    .await;
+    let execution_id = queue(&state.db, account_id, plan_id, trigger, args).await?;
 
     // Pool path: the run stays queued; the admin control plane's placement
     // loop routes it to a warm worker slot (random / round-robin / pinned) and

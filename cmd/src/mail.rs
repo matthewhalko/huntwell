@@ -34,7 +34,7 @@ const MUTED: &str = "#616061"; // --text-2
 const RULE: &str = "#e0e0e0"; // --border
 const PAPER: &str = "#f8f8f8"; // --bg-2
 /// The logo lockup, as an image. Email cannot draw it: no client does gradient
-/// text, and Gmail drops web fonts, so a ✦ and a word set in text is always
+/// text, and Gmail drops web fonts, so an emblem and a word set in text is always
 /// somebody else's star in somebody else's font. This is the topbar's own
 /// markup rendered by a browser (UI/web/brand/email-logo.html), and it travels
 /// *inside* the message as an inline attachment — so it shows where remote
@@ -53,7 +53,7 @@ fn esc(s: &str) -> String {
 }
 
 /// The shell every message shares, dressed like the app: the plum topbar with
-/// the ✦ wordmark, a white card on the grey ground, and a footer. `body` is
+/// the emblem and wordmark, a white card on the grey ground, and a footer. `body` is
 /// already-escaped HTML; `preview` is not, and is escaped here — it carries
 /// names too, and the preheader is still the page.
 fn layout(preview: &str, body: &str) -> String {
@@ -253,24 +253,51 @@ pub fn welcome(name: &str, app_url: &str) -> Email {
 pub fn invite(workspace: &str, inviter: &str, role: &str, link: &str) -> Email {
     let as_what = if role == "admin" { "an admin" } else { "a member" };
     let inviter = if inviter.trim().is_empty() { "Someone".to_string() } else { inviter.trim().to_string() };
+    // A workspace nobody named is called after its owner ("Ada's workspace",
+    // or their address). Said back to the person Ada invited, that reads
+    // "Ada invited you to Ada's workspace": so it is just Huntwell, with Ada.
+    let ws = workspace.trim();
+    let unnamed = ws.is_empty()
+        || ws.contains('@')
+        || ws.eq_ignore_ascii_case(&inviter)
+        || ws.eq_ignore_ascii_case(&format!("{inviter}'s workspace"));
+    let (subject, title, line, join, preview, text_line) = if unnamed {
+        (
+            format!("{inviter} has invited you to Huntwell"),
+            format!("{inviter} has invited you to Huntwell"),
+            format!("{inviter} invited you to work with them on Huntwell as {as_what}."),
+            "Join on Huntwell".to_string(),
+            format!("Work with {inviter} on Huntwell."),
+            format!("{inviter} invited you to work with them on Huntwell as {as_what}."),
+        )
+    } else {
+        (
+            format!("{inviter} invited you to {ws} on Huntwell"),
+            format!("Join {ws} on Huntwell"),
+            format!("{inviter} invited you to work in {ws} as {as_what}."),
+            format!("Join {ws}"),
+            format!("Work with {inviter} in {ws}."),
+            format!("{inviter} invited you to work in {ws} on Huntwell as {as_what}."),
+        )
+    };
     let body = format!(
         "{}{}{}{}{}{}",
-        h1(&format!("Join {workspace} on Huntwell")),
-        p(&format!("{inviter} invited you to work in {workspace} as {as_what}.")),
+        h1(&title),
+        p(&line),
         p("You'll share their search plans and everything those plans find — the same lists, reports and files, kept up to date by the same runs."),
-        button(&format!("Join {workspace}"), link),
+        button(&join, link),
         fallback(link),
         format!(
             r#"<p style="margin:14px 0 0;color:{MUTED};font-size:13px;line-height:1.6;">This invitation is for this address only and expires in 14 days. Your own account and your own searches stay yours.</p>"#
         ),
     );
     Email {
-        subject: format!("{inviter} invited you to {workspace} on Huntwell"),
-        html: layout(&format!("Work with {inviter} in {workspace}."), &body),
+        subject,
+        html: layout(&preview, &body),
         text: format!(
-            "{inviter} invited you to work in {workspace} on Huntwell as {as_what}.\n\n\
+            "{text_line}\n\n\
              You'll share their search plans and everything those plans find.\n\n\
-             Join {workspace}:\n{link}\n\n\
+             {join}:\n{link}\n\n\
              This invitation is for this address only and expires in 14 days.\n\
              Your own account and your own searches stay yours.\n"
         ),
@@ -347,6 +374,35 @@ pub fn support_reply(name: &str, reply: &str, link: &str) -> Email {
         subject: "Huntwell support replied".into(),
         html: layout("Here is our answer to your message.", &body),
         text: format!("{hello}, here is our answer to your message.\n\n{}\n\nContinue the chat: {link}\n", reply.trim()),
+    }
+}
+
+/// A reply from support the person still has not read, some while on. It
+/// carries the answer itself, so reading the email is enough: the chat is
+/// there for writing back.
+pub fn support_reminder(name: &str, replies: &[String], link: &str) -> Email {
+    let hello = if name.trim().is_empty() { "Hi".to_string() } else { format!("Hi {}", name.trim()) };
+    let several = replies.len() > 1;
+    let lead = if several {
+        format!("{hello}, we answered your message to Huntwell support and you have not seen it yet. Here is what we wrote.")
+    } else {
+        format!("{hello}, we answered your message to Huntwell support and you have not seen it yet. Here it is.")
+    };
+    let quoted: String = replies
+        .iter()
+        .map(|r| {
+            format!(
+                r#"<div style="margin:0 0 8px;padding:14px 16px;border-left:3px solid {BRAND};background:{PAPER};border-radius:6px;font-family:{FONT};font-size:15px;line-height:1.6;color:{INK};">{}</div>"#,
+                esc(r.trim()).replace("\r\n", "\n").replace('\n', "<br>")
+            )
+        })
+        .collect();
+    let body = format!("{}{}{}{}{}", h1("Your answer from Huntwell support"), p(&lead), quoted, button("Continue the chat", link), fallback(link));
+    let plain = replies.iter().map(|r| r.trim().to_string()).collect::<Vec<_>>().join("\n\n");
+    Email {
+        subject: "Your answer from Huntwell support is waiting".into(),
+        html: layout("We answered your message. Here is what we wrote.", &body),
+        text: format!("{lead}\n\n{plain}\n\nContinue the chat: {link}\n"),
     }
 }
 
@@ -910,6 +966,7 @@ mod tests {
             ("welcome", welcome("Ada", "https://app.example.com/app")),
             ("invite", invite("Acme", "Bob", "member", "https://app.example.com/join/tok")),
             ("new_records", new_records("Dental practices in Akron", "results", 12, 48, &sample_cards(), "https://app.example.com/app/plans/7")),
+            ("support_reminder", support_reminder("Robin", &["Yes! Huntwell can collect commercial listings in Austin.".to_string(), "Tell me which sites you use and I'll suggest a plan.".to_string()], "https://huntwell.ai/#support=hwc_0123abcd")),
             ("support_reply", support_reply("Robin", "Yes! Huntwell can collect commercial listings in Austin.\nTell me which sites you use and I'll suggest a plan.", "https://huntwell.ai/#support=hwc_0123abcd")),
         ] {
             std::fs::write(dir.join(format!("{name}.html")), &m.html).unwrap();
@@ -939,6 +996,9 @@ mod tests {
         let s = support_reply("Ada", "Use <b>this</b>\nthen that", "https://app.example.com/#support=hwc_ab");
         assert!(s.html.contains("#support=hwc_ab") && s.text.contains("#support=hwc_ab"));
         assert!(s.html.contains("Use &lt;b&gt;this&lt;/b&gt;<br>then that"), "the reply is escaped, its lines kept");
+        let r = support_reminder("Ada", &["Use <b>this</b>".to_string(), "and that".to_string()], "https://app.example.com/#support=hwc_ab");
+        assert!(r.html.contains("#support=hwc_ab") && r.text.contains("#support=hwc_ab"));
+        assert!(r.html.contains("Use &lt;b&gt;this&lt;/b&gt;") && r.html.contains("and that") && r.text.contains("and that"));
     }
 
     #[test]
@@ -959,6 +1019,13 @@ mod tests {
         assert_eq!(verification("", "000111").subject, "Your Huntwell Code");
         assert_eq!(welcome("", "x").subject, "Welcome! Here's how Huntwell works");
         assert_eq!(invite("Acme", "Bob", "member", "x").subject, "Bob invited you to Acme on Huntwell");
+        // A workspace nobody named is not said back to the person as "Bob's workspace".
+        for unnamed in ["Bob's workspace", "bob@acme.test", "", "Bob"] {
+            let e = invite(unnamed, "Bob", "member", "x");
+            assert_eq!(e.subject, "Bob has invited you to Huntwell");
+            assert!(!e.html.contains("workspace as") && !e.text.contains("Bob's workspace"), "{unnamed}");
+        }
+        assert_eq!(invite("Ada's workspace", "Bob", "member", "x").subject, "Bob invited you to Ada's workspace on Huntwell");
     }
 
     /// A workspace or display name is somebody's text, and it lands in HTML.

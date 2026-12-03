@@ -16,8 +16,8 @@ CREATE TABLE IF NOT EXISTS public.contact (
 	-- What the workspace knows about them, edited by people. Scraped facts a
 	-- result had beyond the fields above go here on import.
 	notes          text NOT NULL DEFAULT '',
-	-- lead | contacted | qualified | customer | lost — store::CONTACT_STAGES.
-	-- A fixed list on purpose: this is the simple CRM.
+	-- An id from the workspace's stages (account.contact_stages; the standard five
+	-- until they change them: lead, contacted, qualified, customer, lost).
 	stage          varchar(16) NOT NULL DEFAULT 'lead',
 	-- When to get back to them; the list sorts and flags on it.
 	follow_up_on   date,

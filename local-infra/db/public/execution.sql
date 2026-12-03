@@ -64,3 +64,28 @@ ALTER TABLE public.execution ADD COLUMN IF NOT EXISTS model_scrape varchar(160) 
 -- watches showed nothing new, so no agent was started (thrift::watch). Also how
 -- consecutive skips are counted, so a plan is never skipped indefinitely.
 ALTER TABLE public.execution ADD COLUMN IF NOT EXISTS skipped_reason varchar(40) NOT NULL DEFAULT '';
+-- Rows this run looked up and did not keep because they lacked one of the
+-- plan's must-haves (require.rs), so a run can say "12 kept, 28 not" instead
+-- of leaving a short result unexplained.
+ALTER TABLE public.execution ADD COLUMN IF NOT EXISTS not_kept integer NOT NULL DEFAULT 0;
+-- A plan's runs, newest first. The plan list asks five things of this table
+-- per plan (how many runs, tokens spent, the last run and its status, the
+-- active one) and is polled by every open Search plans page; without this
+-- each of those read the whole table.
+CREATE INDEX IF NOT EXISTS execution_plan_idx ON public.execution (plan_id, execution_id DESC);
+-- Searches this run made through the search API (websearch.rs). 0 = it
+-- searched in the browser, as every run did before. Each is a paid request,
+-- and the number is what lets the same plan be compared with the API on and off.
+ALTER TABLE public.execution ADD COLUMN IF NOT EXISTS web_searches integer NOT NULL DEFAULT 0;
+-- Why a run ended before its work was done, and succeeded all the same:
+-- 'low_yield' = its lookups kept almost nobody, so it stopped paying for more
+-- (pipeline::yield_stop); 'token_limit' = it reached its token limit. The note
+-- is what it had found by then, for the run's page ("1 of 8 looked up had …").
+ALTER TABLE public.execution ADD COLUMN IF NOT EXISTS stopped_reason varchar(40) NOT NULL DEFAULT '';
+ALTER TABLE public.execution ADD COLUMN IF NOT EXISTS stopped_note varchar(300) NOT NULL DEFAULT '';
+-- An operator asked this run to stop (admin → Logs → Stop). Unlike
+-- cancel_requested, which kills the process and ends the run 'cancelled', the
+-- run reads this itself, stops at its next turn, saves who it had not looked
+-- up and ends 'succeeded' with what it found (stopped_reason 'operator', which
+-- the customer's pages do not show).
+ALTER TABLE public.execution ADD COLUMN IF NOT EXISTS stop_requested boolean NOT NULL DEFAULT false;

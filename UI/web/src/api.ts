@@ -86,6 +86,9 @@ export interface Me {
   kinds?: string[]
   /// Optional modules an operator switched on for this workspace (`crm`, …).
   modules?: string[]
+  /// Advanced mode: the top bar's toggle. See `useAdvanced`.
+  advanced?: boolean
+  home_background?: string
   /// Whether they claimed the right to collect from the restricted platforms.
   platform_ack?: boolean
   platform_ack_at?: string | null
@@ -286,6 +289,14 @@ export interface PlanSlack {
   max_limit: number
 }
 
+/// The two email kinds are alternatives: a result is kept when its address is
+/// of a ticked kind. With neither, email is not required.
+export type ContactField = 'work_email' | 'personal_email' | 'shared_email' | 'phone' | 'linkedin' | 'work_address' | 'home_address'
+/// The must-have ticks fall into groups whose members are alternatives: a
+/// result needs every ticked group, or with "any" just one of them.
+export const mustHaveGroup = (f: ContactField) => (f.endsWith('_email') ? 'email' : f.endsWith('_address') ? 'address' : f)
+export const mustHaveGroups = (on: ContactField[]) => new Set(on.map(mustHaveGroup)).size
+
 export interface Plan {
   PlanId: number
   Source: string
@@ -307,10 +318,19 @@ export interface Plan {
   ScheduleDays: string
   NextRunAt: string | null
   UpdatedAt: string
+  CreatedAt?: string | null
   /// Whether it can run at all.
   Ready: boolean
   /// Per-stage Cursor model ids. Empty means the install default / Cursor.
   Models?: PlanStageModels
+  /** How many results the plan holds (GET /api/plans/{id} only). */
+  ResultCount?: number
+  /** Contact details a result must have to be kept. */
+  RequireContact?: ContactField[]
+  /// Any one of the ticked details is enough, instead of all of them.
+  RequireAny?: boolean
+  /** The contact details this plan collects at all: what can be required. */
+  ContactFields?: ContactField[]
   /** A custom-columns plan's output columns, in order, with what goes in each. */
   Columns?: { name: string; prompt: string }[]
 }
@@ -346,6 +366,10 @@ export interface PlanSummary extends Plan {
   active_execution_id: number | null
 }
 
+/// The token limit a run gets when none is set: `pipeline::DEFAULT_TOKEN_CAP`,
+/// kept in step with it.
+export const DEFAULT_TOKEN_LIMIT = 5_000_000
+
 export interface Run {
   execution_id: number
   plan_id: number
@@ -357,6 +381,13 @@ export interface Run {
   exit_code: number | null
   args_json: any
   new_prospects: number
+  /// Looked up and not kept: they lacked one of the plan's must-haves.
+  not_kept?: number
+  /// Searches made through the search API; 0 = it searched in the browser.
+  web_searches?: number
+  /// Why it ended before its work was done ('' = it did not), and what it had found by then.
+  stopped_reason?: '' | 'low_yield' | 'token_limit'
+  stopped_note?: string
   /// Billable tokens this run spent, and what that comes to at your rate.
   tokens: number
   cost_usd: number
@@ -686,6 +717,8 @@ export interface ContactActivity {
 export interface CrmOption {
   id: string
   label: string
+  /// A stage's badge colour: '' | info | warn | ok | bad.
+  tone?: string
 }
 
 /// What importing results into the CRM came to.

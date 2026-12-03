@@ -276,6 +276,24 @@ pub struct Account {
     /// May this workspace connect an authenticated session? Off unless an
     /// operator turned it on — see the column comment in account.sql.
     pub connected_logins: bool,
+    /// Advanced mode (the top-bar toggle): which pages the app shows them.
+    /// Presentation only — nothing on the server is gated on it.
+    pub advanced: bool,
+    /// Their home page's backdrop: one of [`HOME_BACKGROUNDS`], '' = plain.
+    pub home_background: String,
+}
+
+/// The themes a person can pick: light, dark, the system's, and the colour
+/// themes (`PALETTES` in the UI's theme.tsx, which lists the same ids).
+pub const THEMES: &[&str] = &["light", "dark", "system", "ocean", "forest", "sunset", "grape", "rose", "slate", "midnight", "nebula", "abyss", "ember", "terminal"];
+
+/// The home page backdrops a person can pick (Settings → Appearance). The
+/// browser draws them (`HomeBackdrop.tsx`, which lists the same ids).
+pub const HOME_BACKGROUNDS: &[&str] = &["", "aurora", "ribbons", "flow", "constellation", "radar", "stars", "horizon", "bokeh", "honeycomb", "contours", "dots"];
+
+pub async fn set_home_background(db: &Db, account_id: i64, id: &str) -> Result<()> {
+    sqlx::query(r#"UPDATE account SET home_background=$2 WHERE account_id=$1"#).bind(account_id).bind(id).execute(db).await?;
+    Ok(())
 }
 
 impl Account {
@@ -293,7 +311,7 @@ impl Account {
 }
 
 const ACCOUNT_COLS: &str =
-    r#"account_id,email,display_name,cognito_sub,timezone,timezone_auto,theme,created_at,onboarded_at,active_workspace_id,email_verified_at,mfa_enabled_at,workspace_name,enabled_kinds,platform_ack_at,platform_ack_by,platform_ack_text,connected_logins"#;
+    r#"account_id,email,display_name,cognito_sub,timezone,timezone_auto,theme,created_at,onboarded_at,active_workspace_id,email_verified_at,mfa_enabled_at,workspace_name,enabled_kinds,platform_ack_at,platform_ack_by,platform_ack_text,connected_logins,advanced,home_background"#;
 
 pub async fn create_account(db: &Db, email: &str, display_name: &str, cognito_sub: &str) -> Result<Account> {
     let email = email.trim().to_lowercase();
@@ -1046,6 +1064,9 @@ pub struct WaitlistRow {
     pub joined_at: Option<String>,
     pub account_id: Option<i64>,
     pub created_at: String,
+    /// Free credit to grant once they have a verified account; 0 = none.
+    pub signup_credit_usd: f64,
+    pub signup_credit_applied_at: Option<String>,
 }
 
 /// The secret a sign-up invitation link carries. 256 bits, so it cannot be
@@ -1059,7 +1080,7 @@ pub fn new_invite_token() -> String {
 /// How long a sign-up invitation stays good.
 pub const SIGNUP_INVITE_DAYS: i64 = 14;
 
-const WAITLIST_COLS: &str = "waitlist_id,email,name,note,status,requested_at,invited_at,invited_by,invite_expires_at,joined_at,account_id,created_at";
+const WAITLIST_COLS: &str = "waitlist_id,email,name,note,status,requested_at,invited_at,invited_by,invite_expires_at,joined_at,account_id,created_at,signup_credit_micros,signup_credit_applied_at";
 
 fn waitlist_from(r: &sqlx::postgres::PgRow) -> WaitlistRow {
     let at = |i: usize| r.get::<Option<DateTime<Utc>>, _>(i).map(|d| d.to_rfc3339());
@@ -1076,6 +1097,8 @@ fn waitlist_from(r: &sqlx::postgres::PgRow) -> WaitlistRow {
         joined_at: at(9),
         account_id: r.get(10),
         created_at: r.get::<DateTime<Utc>, _>(11).to_rfc3339(),
+        signup_credit_usd: r.get::<i64, _>(12) as f64 / 1e6,
+        signup_credit_applied_at: at(13),
     }
 }
 
@@ -1127,6 +1150,53 @@ pub async fn list_waitlist(db: &Db, limit: i64) -> Result<Vec<WaitlistRow>> {
     .await?;
     Ok(rows.iter().map(waitlist_from).collect())
 }
+
+/// How long after the account is verified its promised credit lands.
+pub const SIGNUP_CREDIT_AFTER_SECONDS: i64 = 60;
+
+/// Promise (or with 0, withdraw) free credit for when this address signs up.
+/// `false` when it was already granted: that cannot be changed here.
+pub async fn set_signup_credit(db: &Db, waitlist_id: i64, usd_micros: i64) -> Result<bool> {
+    let n = sqlx::query("UPDATE waitlist SET signup_credit_micros=$2 WHERE waitlist_id=$1 AND signup_credit_applied_at IS NULL")
+        .bind(waitlist_id)
+        .bind(usd_micros.max(0))
+        .execute(db)
+        .await?
+        .rows_affected();
+    Ok(n > 0)
+}
+
+/// Promised credit now due: the address has an account that has been verified
+/// for a minute. Matched by address, not by the invitation being used, so it
+/// holds however they signed up. (waitlist id, account, micros, who promised).
+pub async fn due_signup_credit(db: &Db) -> Result<Vec<(i64, i64, i64, String)>> {
+    let rows = sqlx::query(
+        r#"SELECT w.waitlist_id, a.account_id, w.signup_credit_micros, w.invited_by
+           FROM waitlist w JOIN account a ON a.email = w.email
+           WHERE w.signup_credit_micros > 0 AND w.signup_credit_applied_at IS NULL
+             AND a.email_verified_at <= now() - make_interval(secs => $1::double precision)
+           ORDER BY w.waitlist_id LIMIT 50"#,
+    )
+    .bind(SIGNUP_CREDIT_AFTER_SECONDS as f64)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))).collect())
+}
+
+/// Grant one row's promised credit. Once per row whatever happens: the
+/// grant's reference is the row's id (`apply_credit` refuses a repeat), and
+/// the row is marked after. `true` = credit was added just now.
+pub async fn grant_signup_credit(db: &Db, waitlist_id: i64, account_id: i64, usd_micros: i64, operator: &str) -> Result<bool> {
+    let added = apply_credit(db, account_id, usd_micros, &format!("signup_grant_{waitlist_id}"), "grant", SIGNUP_CREDIT_NOTE, operator).await?;
+    sqlx::query("UPDATE waitlist SET signup_credit_applied_at=now() WHERE waitlist_id=$1 AND signup_credit_applied_at IS NULL")
+        .bind(waitlist_id)
+        .execute(db)
+        .await?;
+    Ok(added)
+}
+
+/// The note on a sign-up grant, in the ledger and in the "credit added" email.
+pub const SIGNUP_CREDIT_NOTE: &str = "Welcome to Huntwell. Here is some credit to try it out.";
 
 pub async fn get_waitlist(db: &Db, waitlist_id: i64) -> Result<Option<WaitlistRow>> {
     let row = sqlx::query(&format!("SELECT {WAITLIST_COLS} FROM waitlist WHERE waitlist_id=$1"))
@@ -1476,6 +1546,16 @@ pub async fn update_account_prefs(db: &Db, account_id: i64, display_name: &str, 
     Ok(())
 }
 
+/// Advanced mode on or off for one person (see account.sql).
+pub async fn set_advanced(db: &Db, account_id: i64, on: bool) -> Result<()> {
+    sqlx::query(r#"UPDATE account SET advanced=$2 WHERE account_id=$1"#)
+        .bind(account_id)
+        .bind(on)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 pub async fn create_session(db: &Db, account_id: i64, token_hash: &str, ttl_hours: i64, user_agent: &str) -> Result<()> {
     sqlx::query(
         r#"INSERT INTO session (token_hash,account_id,expires_at,user_agent)
@@ -1500,7 +1580,7 @@ pub async fn session_account(db: &Db, token_hash: &str) -> Result<Option<Account
         r#"UPDATE session s SET last_seen_at = now()
            FROM account a
            WHERE s.token_hash = $1 AND s.expires_at > now() AND a.account_id = s.account_id
-           RETURNING a.account_id, a.email, a.display_name, a.cognito_sub, a.timezone, a.timezone_auto, a.theme, a.created_at, a.onboarded_at, a.active_workspace_id, a.email_verified_at, a.mfa_enabled_at, a.workspace_name, a.enabled_kinds, a.platform_ack_at, a.platform_ack_by, a.platform_ack_text, a.connected_logins"#
+           RETURNING a.account_id, a.email, a.display_name, a.cognito_sub, a.timezone, a.timezone_auto, a.theme, a.created_at, a.onboarded_at, a.active_workspace_id, a.email_verified_at, a.mfa_enabled_at, a.workspace_name, a.enabled_kinds, a.platform_ack_at, a.platform_ack_by, a.platform_ack_text, a.connected_logins, a.advanced, a.home_background"#
     ))
     .bind(token_hash)
     .fetch_optional(db)
@@ -1559,6 +1639,12 @@ pub struct SourceConfig {
     #[serde(rename = "CustomColumns", default)]
     #[sqlx(default)]
     pub custom_columns: bool,
+    /// What a result must have to be kept (see `plan.require_contact`,
+    /// `crate::require`). Set through `set_require_contact`, never by
+    /// `save_plan`.
+    #[serde(rename = "RequireContact", default)]
+    #[sqlx(default)]
+    pub require_contact: String,
     /// For 'report' and 'assets' plans: what the run is about (one company,
     /// person or topic). Unused by the row kinds.
     #[serde(rename = "Subject", default)]
@@ -1653,6 +1739,10 @@ pub struct SourceConfig {
     pub last_scheduled_at: Option<DateTime<Utc>>,
     #[serde(rename = "UpdatedAt", default, skip_deserializing)]
     pub updated_at: Option<DateTime<Utc>>,
+    /// When the plan was made: where a plan never run sits in the list.
+    #[serde(rename = "CreatedAt", default, skip_deserializing)]
+    #[sqlx(default)]
+    pub created_at: Option<DateTime<Utc>>,
 }
 
 fn one() -> i32 {
@@ -1751,6 +1841,44 @@ impl SourceConfig {
     }
 }
 
+/// How many results a plan holds, of whatever its kind produces: the number
+/// its page leads with.
+pub async fn plan_result_count(db: &Db, account_id: i64, plan_id: i64) -> Result<i64> {
+    let n: i64 = sqlx::query_scalar(
+        r#"SELECT (CASE p.kind
+                WHEN 'artifacts' THEN (SELECT count(*) FROM artifact a WHERE a.plan_id = p.plan_id)
+                WHEN 'report'    THEN (SELECT count(*) FROM report rp WHERE rp.plan_id = p.plan_id)
+                WHEN 'assets'    THEN (SELECT count(*) FROM asset f WHERE f.plan_id = p.plan_id)
+                ELSE (SELECT count(*) FROM prospect pr WHERE pr.plan_id = p.plan_id)
+              END)
+           FROM plan p WHERE p.account_id = $1 AND p.plan_id = $2"#,
+    )
+    .bind(account_id)
+    .bind(plan_id)
+    .fetch_optional(db)
+    .await?
+    .unwrap_or(0);
+    Ok(n)
+}
+
+/// The workspace a plan belongs to. For the operator's console only, which
+/// works across workspaces; never reached from a customer's request.
+pub async fn plan_owner(db: &Db, plan_id: i64) -> Result<Option<i64>> {
+    Ok(sqlx::query_scalar(r#"SELECT account_id FROM plan WHERE plan_id=$1"#).bind(plan_id).fetch_optional(db).await?)
+}
+
+/// What a result of this plan must have to be kept; `raw` as
+/// `require::normalize` (or `require::AUTO`) wrote it.
+pub async fn set_require_contact(db: &Db, account_id: i64, plan_id: i64, raw: &str) -> Result<()> {
+    sqlx::query(r#"UPDATE plan SET require_contact=$3 WHERE account_id=$1 AND plan_id=$2"#)
+        .bind(account_id)
+        .bind(plan_id)
+        .bind(raw)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// Mark a plan's columns as the person's own.
 pub async fn set_custom_columns(db: &Db, account_id: i64, plan_id: i64, on: bool) -> Result<()> {
     sqlx::query(r#"UPDATE plan SET custom_columns=$3 WHERE account_id=$1 AND plan_id=$2"#)
@@ -1815,7 +1943,7 @@ const PLAN_COLS: &str = r#"plan_id,account_id,source,description,plan_type,kind,
 source_key_tmpl,name_tmpl,title_tmpl,company_tmpl,industry_tmpl,email_tmpl,email_status_tmpl,phone_tmpl,
 website_tmpl,linkedin_tmpl,location_tmpl,notes_tmpl,estimated_value_tmpl,min_value,learn,iterations,max_no_progress,known_limit,
 target_prospects,effort,draft_status,free_agent,favorite,model,model_scrape,model_enrich,model_planner,seed_vars_json,allow_hosts,sites,alert_email,schedule_enabled,schedule_time,
-schedule_days,next_run_at,last_scheduled_at,updated_at,custom_columns"#;
+schedule_days,next_run_at,last_scheduled_at,updated_at,created_at,custom_columns,require_contact"#;
 
 /// A plan plus the counts the plans grid shows.
 #[derive(Debug, Clone, Serialize)]
@@ -2428,6 +2556,25 @@ pub fn effort_pages(effort: &str) -> usize {
     }
 }
 
+/// Pages one enrich call may read, by effort. A lookup used to have no limit
+/// but the loop's turn cap, and the people whose details are published
+/// nowhere are exactly the ones it spent longest on.
+pub fn effort_enrich_pages(effort: &str) -> usize {
+    match normalize_effort(effort).as_str() {
+        "quick" => 3,
+        "thorough" => 8,
+        "exhaustive" => 12,
+        _ => 5,
+    }
+}
+
+/// Web searches one enrich call may make through the search API: as many as
+/// its pages (it was twice that, and a lookup for someone who publishes
+/// nothing spent every one).
+pub fn effort_enrich_searches(effort: &str) -> usize {
+    effort_enrich_pages(effort).max(4)
+}
+
 /// Inserts (plan_id == 0) or updates a plan. Returns the plan id.
 pub async fn save_plan(db: &Db, account_id: i64, sc: &SourceConfig) -> Result<i64> {
     let plan_type = normalize_plan_type(&sc.plan_type);
@@ -2554,12 +2701,15 @@ const PROSPECT_COLS: &str = r#"pr.prospect_id, pr.plan_id, pr.name, pr.title, pr
 pr.email_status, pr.phone, pr.website, pr.linkedin, pr.location, pr.notes,
 pr.estimated_value, p.source, pr.source_key, pr.first_seen_utc, pr.last_seen_utc"#;
 
-pub async fn upsert_prospect(db: &Db, account_id: i64, plan_id: i64, p: &Prospect) -> Result<()> {
+/// Stores a person, and says whether they are new to the plan: `false` means
+/// the key was already held and that row was updated, which is not a result
+/// found.
+pub async fn upsert_prospect(db: &Db, account_id: i64, plan_id: i64, p: &Prospect) -> Result<bool> {
     if p.name.trim().is_empty() {
         bail!("refusing to store a prospect with no name (key {})", p.source_key);
     }
     let meta: Value = serde_json::from_str(&p.metadata).unwrap_or(Value::Object(Default::default()));
-    sqlx::query(
+    let inserted: bool = sqlx::query_scalar(
         r#"INSERT INTO prospect (plan_id,account_id,name,title,company,industry,email,email_status,phone,
              website,linkedin,location,notes,estimated_value,meta_data,source_key)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
@@ -2568,7 +2718,8 @@ pub async fn upsert_prospect(db: &Db, account_id: i64, plan_id: i64, p: &Prospec
              email=excluded.email, email_status=excluded.email_status, phone=excluded.phone, website=excluded.website,
              linkedin=excluded.linkedin, location=excluded.location, notes=excluded.notes,
              estimated_value=excluded.estimated_value, meta_data=excluded.meta_data,
-             last_seen_utc=now()"#,
+             last_seen_utc=now()
+           RETURNING (xmax = 0)"#,
     )
     .bind(plan_id)
     .bind(account_id)
@@ -2586,9 +2737,9 @@ pub async fn upsert_prospect(db: &Db, account_id: i64, plan_id: i64, p: &Prospec
     .bind(p.estimated_value)
     .bind(meta)
     .bind(&p.source_key)
-    .execute(db)
+    .fetch_one(db)
     .await?;
-    Ok(())
+    Ok(inserted)
 }
 
 /// How many rows a plan holds now, whatever kind it is.
@@ -2625,6 +2776,12 @@ pub async fn recent_labels(db: &Db, plan_id: i64, kind: &str, limit: i64) -> Vec
         .collect()
 }
 
+/// Every stored person's key and name, for telling a person already held from
+/// another person at the same company (`require::person_key`).
+pub async fn known_people(db: &Db, plan_id: i64) -> Result<Vec<(String, String)>> {
+    Ok(sqlx::query_as(r#"SELECT source_key, name FROM prospect WHERE plan_id = $1"#).bind(plan_id).fetch_all(db).await?)
+}
+
 pub async fn known_source_keys(db: &Db, plan_id: i64) -> Result<HashSet<String>> {
     let keys: Vec<String> = sqlx::query_scalar(r#"SELECT source_key FROM prospect WHERE plan_id = $1"#)
         .bind(plan_id)
@@ -2657,6 +2814,8 @@ pub struct ProspectFilter {
     pub search: String,
     pub limit: i64,
     pub offset: i64,
+    /// Newest added first (`first_seen_utc`) instead of last seen in a run.
+    pub added_first: bool,
 }
 
 pub async fn list_prospects(db: &Db, account_id: i64, f: &ProspectFilter) -> Result<(Vec<ProspectRow>, i64)> {
@@ -2665,10 +2824,11 @@ pub async fn list_prospects(db: &Db, account_id: i64, f: &ProspectFilter) -> Res
           AND ($2::bigint IS NULL OR pr.plan_id = $2)
           AND ($3::bigint <= 0 OR pr.estimated_value >= $3)
           AND ($4 = '%%' OR lower(pr.name || ' ' || pr.company || ' ' || pr.title || ' ' || pr.email || ' ' || pr.location || ' ' || pr.website) LIKE $4)"#;
+    let by = if f.added_first { "first_seen_utc" } else { "last_seen_utc" };
     let rows = sqlx::query(&format!(
         r#"SELECT {PROSPECT_COLS} FROM prospect pr JOIN plan p ON p.plan_id = pr.plan_id
            WHERE {where_clause}
-           ORDER BY pr.last_seen_utc DESC, pr.prospect_id DESC LIMIT $5 OFFSET $6"#
+           ORDER BY pr.{by} DESC, pr.prospect_id DESC LIMIT $5 OFFSET $6"#
     ))
     .bind(account_id)
     .bind(f.plan_id)
@@ -2836,6 +2996,8 @@ pub struct ArtifactFilter {
     pub search: String,
     pub limit: i64,
     pub offset: i64,
+    /// Newest added first (`first_seen_utc`) instead of last seen in a run.
+    pub added_first: bool,
 }
 
 /// One custom-schema row, in its workspace only.
@@ -2856,10 +3018,11 @@ pub async fn list_artifacts(db: &Db, account_id: i64, f: &ArtifactFilter) -> Res
     let where_clause = r#"a.account_id = $1
           AND ($2::bigint IS NULL OR a.plan_id = $2)
           AND ($3 = '%%' OR lower(a.title || ' ' || a.fields_json::text) LIKE $3)"#;
+    let by = if f.added_first { "first_seen_utc" } else { "last_seen_utc" };
     let rows = sqlx::query(&format!(
         r#"SELECT {ARTIFACT_COLS} FROM artifact a JOIN plan p ON p.plan_id = a.plan_id
            WHERE {where_clause}
-           ORDER BY a.last_seen_utc DESC, a.artifact_id DESC LIMIT $4 OFFSET $5"#
+           ORDER BY a.{by} DESC, a.artifact_id DESC LIMIT $4 OFFSET $5"#
     ))
     .bind(account_id)
     .bind(f.plan_id)
@@ -3521,6 +3684,19 @@ pub async fn attribute_query_yield_inner(db: &Db, plan_id: i64, keys: &[String],
     Ok(())
 }
 
+/// How long a search a plan ran is not run again by its next runs
+/// (`websearch::set_earlier`): what it returned was taken then.
+pub const SEARCH_AGAIN_DAYS: i32 = 14;
+
+/// The words of every search this plan ran lately.
+pub async fn recent_search_words(db: &Db, plan_id: i64) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(r#"SELECT query FROM search_query WHERE plan_id=$1 AND last_used_at > now() - make_interval(days => $2) LIMIT 2000"#)
+        .bind(plan_id)
+        .bind(SEARCH_AGAIN_DAYS)
+        .fetch_all(db)
+        .await?)
+}
+
 pub async fn list_search_queries(db: &Db, plan_id: i64, limit: i64) -> Result<Vec<SearchQueryRow>> {
     let rows = sqlx::query(
         r#"SELECT query_key,query,engine,hits,max_depth,new_prospects,first_used_at,last_used_at,tokens
@@ -3695,6 +3871,19 @@ pub struct ExecutionRecord {
     pub exit_code: Option<i32>,
     pub args_json: Value,
     pub new_prospects: i32,
+    /// Rows looked up and not kept for lacking a must-have.
+    #[sqlx(default)]
+    pub not_kept: i32,
+    /// Searches made through the search API; 0 = searched in the browser.
+    #[sqlx(default)]
+    pub web_searches: i32,
+    /// Why the run ended before its work was done: `low_yield` (its lookups
+    /// kept almost nobody) or `token_limit`. "" = it did not.
+    #[sqlx(default)]
+    pub stopped_reason: String,
+    /// What it had found by then, in words for the run's page.
+    #[sqlx(default)]
+    pub stopped_note: String,
     /// Billable tokens this run spent — input + output, cache reads excluded
     /// (they are the provider's discount, not new work).
     pub input_tokens: i64,
@@ -3725,7 +3914,7 @@ impl ExecutionRecord {
 }
 
 const EXECUTION_COLS: &str = r#"r.execution_id,r.plan_id,r.account_id,p.source,r.status,r.trigger,r.started_at,r.browser_session_id,
-r.finished_at,r.exit_code,r.args_json,r.new_prospects,r.input_tokens,r.output_tokens,r.pid,r.cdp_port,
+r.finished_at,r.exit_code,r.args_json,r.new_prospects,r.not_kept,r.web_searches,r.stopped_reason,r.stopped_note,r.input_tokens,r.output_tokens,r.pid,r.cdp_port,
 (SELECT a.sell_usd_per_mtoken FROM account a WHERE a.account_id=r.account_id) AS sell_rate"#;
 
 pub async fn create_execution(db: &Db, account_id: i64, plan_id: i64, trigger: &str, args: &Value, cdp_port: u16) -> Result<i64> {
@@ -3841,6 +4030,17 @@ pub async fn set_execution_model(db: &Db, account_id: i64, execution_id: i64, mo
     Ok(())
 }
 
+/// Record why a run is ending early, just before it is finished.
+pub async fn set_execution_stopped(db: &Db, execution_id: i64, reason: &str, note: &str) -> Result<()> {
+    sqlx::query(r#"UPDATE execution SET stopped_reason=$2, stopped_note=left($3, 300) WHERE execution_id=$1"#)
+        .bind(execution_id)
+        .bind(reason)
+        .bind(note)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 pub async fn finish_execution(db: &Db, execution_id: i64, status: &str, exit_code: Option<i32>) -> Result<()> {
     let n = sqlx::query(
         r#"UPDATE execution SET status=$2, exit_code=$3, finished_at=now() WHERE execution_id=$1 AND status IN ('queued','running')"#,
@@ -3888,6 +4088,268 @@ pub async fn set_execution_browser_session(db: &Db, execution_id: i64, session_i
         .bind(session_id)
         .execute(db)
         .await?;
+    Ok(())
+}
+
+/// Bring a run's "found" count up to date while it is still going: everything
+/// its plan first saw since the run started. Called after each row is saved,
+/// so the plan's page counts along with the run, and a run that is stopped,
+/// fails or runs out of credit still says what it kept (those endings never
+/// wrote a count of their own).
+pub async fn refresh_execution_found(db: &Db, execution_id: i64) -> Result<()> {
+    sqlx::query(
+        r#"UPDATE execution e SET new_prospects =
+             (SELECT count(*) FROM prospect WHERE plan_id=e.plan_id AND first_seen_utc >= e.started_at)::int
+           + (SELECT count(*) FROM artifact WHERE plan_id=e.plan_id AND first_seen_utc >= e.started_at)::int
+           WHERE e.execution_id=$1"#,
+    )
+    .bind(execution_id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Counts searches a run made through the search API.
+pub async fn add_execution_web_searches(db: &Db, execution_id: i64, n: i64) -> Result<()> {
+    sqlx::query(r#"UPDATE execution SET web_searches = web_searches + $2 WHERE execution_id=$1"#)
+        .bind(execution_id)
+        .bind(n as i32)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// How long a row turned away for lacking a must-have stays turned away. Long
+/// enough that back-to-back and weekly runs do not pay for it twice; short
+/// enough that a page which has since gained an address is found again.
+pub const TURNED_AWAY_DAYS: i32 = 14;
+
+/// Remembers a row a plan looked up and did not keep, and counts it on the run.
+///
+/// `row` is the row as it stands, details and all: what lets a later change
+/// to the plan's must-haves be applied to it without looking it up again
+/// (`turned_away_under_other`).
+#[allow(clippy::too_many_arguments)]
+pub async fn turn_away(db: &Db, plan_id: i64, execution_id: Option<i64>, key: &str, label: &str, reason: &str, require: &str, row: Option<&Value>) -> Result<()> {
+    sqlx::query(
+        r#"INSERT INTO turned_away (plan_id,source_key,label,reason,require_contact,row_json) VALUES ($1,$2,$3,$4,$5,$6)
+           ON CONFLICT (plan_id,source_key) DO UPDATE SET label=excluded.label, reason=excluded.reason,
+             require_contact=excluded.require_contact, row_json=coalesce(excluded.row_json, turned_away.row_json), turned_away_at=now()"#,
+    )
+    .bind(plan_id)
+    .bind(key)
+    .bind(label)
+    .bind(reason)
+    .bind(require)
+    .bind(row)
+    .execute(db)
+    .await?;
+    if let Some(id) = execution_id {
+        sqlx::query(r#"UPDATE execution SET not_kept = not_kept + 1 WHERE execution_id=$1"#).bind(id).execute(db).await?;
+    }
+    Ok(())
+}
+
+/// How long a turned-away row's details are good for holding against new
+/// must-haves. Longer than `TURNED_AWAY_DAYS`: that is how long we refuse to
+/// pay for the same lookup again; this is how long its answer is worth using.
+pub const TURNED_AWAY_RECHECK_DAYS: i32 = 60;
+
+/// Rows this plan turned away under must-haves other than the ones it has
+/// now, with the details they were turned away with: (key, row).
+pub async fn turned_away_under_other(db: &Db, plan_id: i64, require: &str) -> Result<Vec<(String, Value)>> {
+    let rows = sqlx::query(
+        r#"SELECT source_key, row_json FROM turned_away WHERE plan_id=$1 AND require_contact<>$2 AND row_json IS NOT NULL
+           AND turned_away_at > now() - make_interval(days => $3) ORDER BY turned_away_at LIMIT 500"#,
+    )
+    .bind(plan_id)
+    .bind(require)
+    .bind(TURNED_AWAY_RECHECK_DAYS)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.iter().map(|r| (r.get::<String, _>("source_key"), r.get::<Value, _>("row_json"))).collect())
+}
+
+/// A turned-away row held against the plan's new must-haves: kept now (it is
+/// no longer turned away), or still lacking, which is recorded under the new
+/// must-haves so it is neither rechecked nor looked up again. When it was
+/// turned away is left as it was.
+pub async fn settle_turned_away(db: &Db, plan_id: i64, key: &str, still_missing: Option<(&str, &str)>) -> Result<()> {
+    match still_missing {
+        None => sqlx::query(r#"DELETE FROM turned_away WHERE plan_id=$1 AND source_key=$2"#).bind(plan_id).bind(key).execute(db).await?,
+        Some((reason, require)) => sqlx::query(r#"UPDATE turned_away SET reason=$3, require_contact=$4 WHERE plan_id=$1 AND source_key=$2"#)
+            .bind(plan_id)
+            .bind(key)
+            .bind(reason)
+            .bind(require)
+            .execute(db)
+            .await?,
+    };
+    Ok(())
+}
+
+/// Keys this plan turned away recently, under the must-haves it has now.
+pub async fn turned_away_keys(db: &Db, plan_id: i64, require: &str) -> Result<std::collections::HashSet<String>> {
+    let keys: Vec<String> = sqlx::query_scalar(
+        r#"SELECT source_key FROM turned_away WHERE plan_id=$1 AND require_contact=$2
+           AND turned_away_at > now() - make_interval(days => $3)"#,
+    )
+    .bind(plan_id)
+    .bind(require)
+    .bind(TURNED_AWAY_DAYS)
+    .fetch_all(db)
+    .await?;
+    Ok(keys.into_iter().collect())
+}
+
+/// Who those were, newest first, for the search's "already checked" list.
+pub async fn turned_away_labels(db: &Db, plan_id: i64, require: &str, limit: i64) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT label FROM turned_away WHERE plan_id=$1 AND require_contact=$2 AND label <> ''
+           AND turned_away_at > now() - make_interval(days => $3)
+           ORDER BY turned_away_at DESC LIMIT $4"#,
+    )
+    .bind(plan_id)
+    .bind(require)
+    .bind(TURNED_AWAY_DAYS)
+    .bind(limit)
+    .fetch_all(db)
+    .await?)
+}
+
+/// What another plan in the workspace found for a person.
+pub struct KnownPerson {
+    pub email: String,
+    pub email_status: String,
+    pub phone: String,
+    pub linkedin: String,
+    pub title: String,
+    pub website: String,
+    pub location: String,
+}
+
+/// The same person (name and company, case aside) as another plan of this
+/// account has them, if it found an email for them in the last 90 days.
+pub async fn known_person(db: &Db, account_id: i64, plan_id: i64, name: &str, company: &str) -> Result<Option<KnownPerson>> {
+    let row = sqlx::query(
+        r#"SELECT email,email_status,phone,linkedin,title,website,location FROM prospect
+           WHERE account_id=$1 AND plan_id<>$2
+             AND lower(btrim(name))=lower(btrim($3)) AND lower(btrim(company))=lower(btrim($4))
+             AND email<>'' AND email_status<>'undeliverable' AND last_seen_utc > now() - interval '90 days'
+           ORDER BY last_seen_utc DESC LIMIT 1"#,
+    )
+    .bind(account_id)
+    .bind(plan_id)
+    .bind(name)
+    .bind(company)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|r| KnownPerson {
+        email: r.get(0),
+        email_status: r.get(1),
+        phone: r.get(2),
+        linkedin: r.get(3),
+        title: r.get(4),
+        website: r.get(5),
+        location: r.get(6),
+    }))
+}
+
+/// Sites a search call opened and returned nothing from, for the plan as it
+/// is now (`shape`). Ones remembered under another shape, or too long ago, go
+/// first; a site already remembered keeps its first date, so a firm is looked
+/// at again after `TURNED_AWAY_DAYS` however often a run brushes past it.
+pub async fn pass_over(db: &Db, plan_id: i64, shape: &str, hosts: &[String]) -> Result<()> {
+    prune_passed_over(db, plan_id, shape).await?;
+    for host in hosts.iter().take(200) {
+        sqlx::query(r#"INSERT INTO passed_over (plan_id,host,plan_shape) VALUES ($1,$2,$3) ON CONFLICT (plan_id,host) DO NOTHING"#)
+            .bind(plan_id)
+            .bind(host)
+            .bind(shape)
+            .execute(db)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Forgets what an edited plan's old self passed over, and what has aged out.
+pub async fn prune_passed_over(db: &Db, plan_id: i64, shape: &str) -> Result<()> {
+    sqlx::query(r#"DELETE FROM passed_over WHERE plan_id=$1 AND (plan_shape<>$2 OR passed_at < now() - make_interval(days => $3))"#)
+        .bind(plan_id)
+        .bind(shape)
+        .bind(TURNED_AWAY_DAYS)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// A site that has now given a result is no longer passed over.
+pub async fn unpass(db: &Db, plan_id: i64, hosts: &[String]) -> Result<()> {
+    if hosts.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(r#"DELETE FROM passed_over WHERE plan_id=$1 AND host = ANY($2)"#).bind(plan_id).bind(hosts).execute(db).await?;
+    Ok(())
+}
+
+/// The sites passed over, newest first, for the search's prompt.
+pub async fn passed_over(db: &Db, plan_id: i64, shape: &str, limit: i64) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT host FROM passed_over WHERE plan_id=$1 AND plan_shape=$2
+           AND passed_at > now() - make_interval(days => $3) ORDER BY passed_at DESC, host LIMIT $4"#,
+    )
+    .bind(plan_id)
+    .bind(shape)
+    .bind(TURNED_AWAY_DAYS)
+    .bind(limit)
+    .fetch_all(db)
+    .await?)
+}
+
+/// How long a row found and not yet looked up is worth going back to.
+pub const CANDIDATE_DAYS: i32 = 7;
+
+/// Rows a search found that this run did not get to, for the next one. A row
+/// already saved keeps its first date, so it still ages out.
+pub async fn save_candidates(db: &Db, plan_id: i64, shape: &str, rows: &[(String, Value)]) -> Result<()> {
+    sqlx::query(r#"DELETE FROM candidate WHERE plan_id=$1 AND (plan_shape<>$2 OR found_at < now() - make_interval(days => $3))"#)
+        .bind(plan_id)
+        .bind(shape)
+        .bind(CANDIDATE_DAYS)
+        .execute(db)
+        .await?;
+    for (key, row) in rows.iter().take(500) {
+        sqlx::query(r#"INSERT INTO candidate (plan_id,source_key,row_json,plan_shape) VALUES ($1,$2,$3,$4) ON CONFLICT (plan_id,source_key) DO NOTHING"#)
+            .bind(plan_id)
+            .bind(key)
+            .bind(row)
+            .bind(shape)
+            .execute(db)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Saved rows for the plan as it is now, oldest first.
+pub async fn load_candidates(db: &Db, plan_id: i64, shape: &str, limit: i64) -> Result<Vec<Value>> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT row_json FROM candidate WHERE plan_id=$1 AND plan_shape=$2
+           AND found_at > now() - make_interval(days => $3) ORDER BY found_at, source_key LIMIT $4"#,
+    )
+    .bind(plan_id)
+    .bind(shape)
+    .bind(CANDIDATE_DAYS)
+    .bind(limit)
+    .fetch_all(db)
+    .await?)
+}
+
+/// Rows a run has now dealt with (kept, turned away or unusable).
+pub async fn drop_candidates(db: &Db, plan_id: i64, keys: &[String]) -> Result<()> {
+    if keys.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(r#"DELETE FROM candidate WHERE plan_id=$1 AND source_key = ANY($2)"#).bind(plan_id).bind(keys).execute(db).await?;
     Ok(())
 }
 
@@ -5268,7 +5730,15 @@ pub async fn set_connected_logins(db: &Db, account_id: i64, on: bool) -> Result<
 /// Optional modules an operator can switch on per workspace: (id, name).
 /// `crm` is the built-in CRM (`web::contacts`). A module not listed here is
 /// dropped on save, so a typo can never switch on something that is not there.
-pub const MODULES: &[(&str, &str)] = &[("crm", "CRM")];
+/// `creeper` is for licensed investigators and government only, by policy: a
+/// report on a person may then use people-search sites and public records
+/// about relatives, money and politics ([`MODULE_CREEPER`], `pipeline::person_rules`).
+/// `jev` is the Jev layer, an experiment in spending less: the workspace's
+/// runs ask Jev which lookups, search results and pages are worth the model's
+/// time (`crate::jev`, `pipeline::jev_site`). Nothing in the app shows it.
+pub const MODULES: &[(&str, &str)] = &[("crm", "CRM"), (MODULE_CREEPER, "Creeper mode"), (MODULE_JEV, "Jev layer")];
+pub const MODULE_CREEPER: &str = "creeper";
+pub const MODULE_JEV: &str = "jev";
 
 /// The modules switched on for a workspace. Read from the row every time, like
 /// [`connected_logins_enabled`]: turning one off takes effect on the next request.
@@ -5830,7 +6300,7 @@ pub async fn set_account_kinds(db: &Db, account_id: i64, kinds: &str) -> Result<
 /// Accounts for the admin console: who exists, and what they may build.
 pub async fn list_accounts_brief(db: &Db, limit: i64) -> Result<Vec<Value>> {
     let rows = sqlx::query(
-        r#"SELECT a.account_id, a.email, a.display_name, a.enabled_kinds, a.connected_logins, a.modules, a.created_at,
+        r#"SELECT a.account_id, a.email, a.display_name, a.enabled_kinds, a.connected_logins, a.modules, a.stage_models, a.created_at,
                   (a.mfa_enabled_at IS NOT NULL) AS mfa_enabled, a.sell_usd_per_mtoken,
                   (SELECT count(*) FROM plan p WHERE p.account_id = a.account_id) AS plans,
                   coalesce((SELECT u.credit_usd_micros FROM account_usage u WHERE u.account_id = a.account_id), 0) AS credit_micros,
@@ -5850,6 +6320,8 @@ pub async fn list_accounts_brief(db: &Db, limit: i64) -> Result<Vec<Value>> {
                 "kinds": r.get::<String, _>("enabled_kinds"),
                 "connected_logins": r.get::<bool, _>("connected_logins"),
                 "modules": parse_modules(&r.get::<String, _>("modules")),
+                // How many stages run on a model of this workspace's own.
+                "own_models": parse_account_models(&r.get::<String, _>("stage_models")).len(),
                 "mfa_enabled": r.get::<bool, _>("mfa_enabled"),
                 // Its own rate, or null when it pays the installation's.
                 "sell_usd_per_mtoken": r.get::<Option<f64>, _>("sell_usd_per_mtoken"),
@@ -5864,15 +6336,148 @@ pub async fn list_accounts_brief(db: &Db, limit: i64) -> Result<Vec<Value>> {
 }
 
 pub async fn stage_models(db: &Db) -> HashMap<String, String> {
+    // Keyed as `agent::model_slots`: a stage, or `type.stage` for one kind of plan.
     let mut out = HashMap::new();
-    for (stage, key) in crate::agent::STAGES {
-        if let Ok(Some(v)) = get_setting(db, key).await {
+    for (slot, key, _) in crate::agent::model_slots() {
+        if let Ok(Some(v)) = get_setting(db, &key).await {
             if !v.trim().is_empty() {
-                out.insert(stage.to_string(), v);
+                out.insert(slot, v);
             }
         }
     }
     out
+}
+
+/// The models an operator set for one workspace alone: stage → model id.
+/// Only stages in `agent::STAGES`, only non-empty values.
+pub async fn account_stage_models(db: &Db, account_id: i64) -> HashMap<String, String> {
+    let raw: String = sqlx::query_scalar(r#"SELECT stage_models FROM account WHERE account_id=$1"#)
+        .bind(account_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    parse_account_models(&raw)
+}
+
+fn parse_account_models(raw: &str) -> HashMap<String, String> {
+    let all: HashMap<String, String> = serde_json::from_str(raw).unwrap_or_default();
+    let slots = crate::agent::model_slots();
+    all.into_iter()
+        .map(|(k, v)| (k, v.trim().to_string()))
+        .filter(|(k, v)| !v.is_empty() && slots.iter().any(|(s, _, _)| s == k))
+        .collect()
+}
+
+/// Replace a workspace's own models. Operator-only; the ids were checked by
+/// the caller. An empty map puts the workspace back on the installation's.
+pub async fn set_account_stage_models(db: &Db, account_id: i64, models: &HashMap<String, String>) -> Result<bool> {
+    let clean = parse_account_models(&serde_json::to_string(models)?);
+    // Sorted, so the stored text does not change when nothing did.
+    let ordered: std::collections::BTreeMap<&String, &String> = clean.iter().collect();
+    let text = if ordered.is_empty() { String::new() } else { serde_json::to_string(&ordered)? };
+    Ok(sqlx::query(r#"UPDATE account SET stage_models=$2 WHERE account_id=$1"#).bind(account_id).bind(text).execute(db).await?.rows_affected() > 0)
+}
+
+/// The models in force for one workspace: its own where an operator set one,
+/// the installation's for every other stage. What a run, a draft, an outreach
+/// email and the Chrome assistant all read.
+///
+/// Keyed as `agent::model_slots`. Most specific first: the workspace's choice
+/// for a kind of plan, the workspace's for every plan, the installation's for
+/// that kind, the installation's for every plan. So "this workspace researches
+/// on X" holds for all its plans unless the workspace itself says otherwise
+/// for one kind.
+pub async fn stage_models_for(db: &Db, account_id: i64) -> HashMap<String, String> {
+    merge_models(stage_models(db).await, account_stage_models(db, account_id).await)
+}
+
+fn merge_models(mut everyone: HashMap<String, String>, own: HashMap<String, String>) -> HashMap<String, String> {
+    // The workspace's general choice for a stage outranks the installation's
+    // choice for one kind of plan: drop the latter where the workspace has not
+    // made that typed choice itself.
+    everyone.retain(|key, _| match key.split_once('.') {
+        Some((_, stage)) => own.contains_key(key) || !own.contains_key(stage),
+        None => true,
+    });
+    everyone.extend(own);
+    everyone
+}
+
+// ---- operators' sign-ins to the admin console (`admin_session.sql`) ------------
+
+/// Record an operator's sign-in under the hash of its cookie token, and clear
+/// out the ones that have run out.
+pub async fn create_admin_session(db: &Db, token_hash: &str, email: &str, hours: i64) -> Result<()> {
+    sqlx::query("DELETE FROM admin_session WHERE expires_at < now()").execute(db).await?;
+    sqlx::query("INSERT INTO admin_session (token_hash, email, expires_at) VALUES ($1, $2, now() + make_interval(hours => $3::int)) ON CONFLICT DO NOTHING")
+        .bind(token_hash)
+        .bind(email)
+        .bind(hours)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Whose sign-in this is, while it lasts.
+pub async fn admin_session_email(db: &Db, token_hash: &str) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar("SELECT email FROM admin_session WHERE token_hash=$1 AND expires_at > now()").bind(token_hash).fetch_optional(db).await?)
+}
+
+pub async fn delete_admin_session(db: &Db, token_hash: &str) -> Result<()> {
+    sqlx::query("DELETE FROM admin_session WHERE token_hash=$1").bind(token_hash).execute(db).await?;
+    Ok(())
+}
+
+// ---- operator alerts (admin → Alerts; `alerts.rs`) -----------------------------
+
+pub async fn queue_operator_alert(db: &Db, event: &str, text: &str) -> Result<()> {
+    sqlx::query("INSERT INTO operator_alert (event, text) VALUES ($1, $2)")
+        .bind(event)
+        .bind(text.chars().take(3000).collect::<String>())
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// The next alert due, leased so two senders never post it twice:
+/// (id, event, text, attempts).
+pub async fn claim_due_operator_alert(db: &Db, retry_after_seconds: i64) -> Result<Option<(i64, String, String, i32)>> {
+    let row = sqlx::query(
+        r#"UPDATE operator_alert
+           SET attempts = attempts + 1,
+               next_attempt_at = now() + make_interval(secs => $1::double precision)
+           WHERE alert_id = (
+               SELECT alert_id FROM operator_alert
+               WHERE next_attempt_at <= now()
+               ORDER BY next_attempt_at
+               LIMIT 1
+               FOR UPDATE SKIP LOCKED
+           )
+           RETURNING alert_id, event, text, attempts"#,
+    )
+    .bind(retry_after_seconds as f64)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|r| (r.get("alert_id"), r.get("event"), r.get("text"), r.get("attempts"))))
+}
+
+/// Sent, or given up on: either way the row (and the person's details in its
+/// text) goes.
+pub async fn finish_operator_alert(db: &Db, alert_id: i64) -> Result<()> {
+    sqlx::query("DELETE FROM operator_alert WHERE alert_id=$1").bind(alert_id).execute(db).await?;
+    Ok(())
+}
+
+pub async fn retry_operator_alert(db: &Db, alert_id: i64, err: &str, retry_in: i64) -> Result<()> {
+    sqlx::query("UPDATE operator_alert SET last_error=$2, next_attempt_at = now() + make_interval(secs => $3::double precision) WHERE alert_id=$1")
+        .bind(alert_id)
+        .bind(err.chars().take(500).collect::<String>())
+        .bind(retry_in as f64)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 pub async fn set_setting(db: &Db, key: &str, value: &str) -> Result<()> {
@@ -6001,6 +6606,40 @@ pub async fn heartbeat_execution(db: &Db, execution_id: i64) -> Result<bool> {
     .fetch_optional(db)
     .await?
     .unwrap_or(false))
+}
+
+/// Ask a run to stop by itself and keep what it found (`pipeline::watch_for_stop`).
+/// A queued run has nothing to keep and is ended where it waits. Returns what
+/// happened: "stopping", "ended" (was queued) or `None` when it is not going.
+pub async fn request_execution_stop(db: &Db, execution_id: i64) -> Result<Option<&'static str>> {
+    let status: Option<String> = sqlx::query_scalar(
+        r#"UPDATE execution SET stop_requested=true WHERE execution_id=$1 AND status IN ('queued','running') RETURNING status"#,
+    )
+    .bind(execution_id)
+    .fetch_optional(db)
+    .await?;
+    match status.as_deref() {
+        Some("queued") => {
+            // Still queued by the time it is finished, or a worker has it and
+            // the run will see the flag itself.
+            let n = sqlx::query(r#"UPDATE execution SET stopped_reason='operator' WHERE execution_id=$1 AND status='queued' AND claimed_at IS NULL"#)
+                .bind(execution_id)
+                .execute(db)
+                .await?
+                .rows_affected();
+            if n > 0 {
+                finish_execution(db, execution_id, "cancelled", Some(130)).await?;
+                return Ok(Some("ended"));
+            }
+            Ok(Some("stopping"))
+        }
+        Some(_) => Ok(Some("stopping")),
+        None => Ok(None),
+    }
+}
+
+pub async fn execution_stop_requested(db: &Db, execution_id: i64) -> bool {
+    sqlx::query_scalar(r#"SELECT stop_requested FROM execution WHERE execution_id=$1"#).bind(execution_id).fetch_optional(db).await.ok().flatten().unwrap_or(false)
 }
 
 pub async fn request_execution_cancel(db: &Db, execution_id: i64) -> Result<()> {
@@ -6493,9 +7132,113 @@ pub struct Recipient {
 // Not the CRM *integrations* below, which push results to someone else's CRM.
 // ---------------------------------------------------------------------------
 
-/// A contact's stages, in pipeline order: (id, label). Fixed on purpose.
-pub const CONTACT_STAGES: &[(&str, &str)] =
-    &[("lead", "Lead"), ("contacted", "Contacted"), ("qualified", "Qualified"), ("customer", "Customer"), ("lost", "Not a fit")];
+/// One stage a workspace's contacts can be at. `id` is what `contact.stage`
+/// holds and never changes once made, so renaming a stage keeps its people.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactStage {
+    #[serde(default)]
+    pub id: String,
+    pub label: String,
+    /// The badge's colour: one of [`STAGE_TONES`].
+    #[serde(default)]
+    pub tone: String,
+}
+
+/// Badge colours a stage can take: the app's own badge kinds ('' = plain).
+pub const STAGE_TONES: &[&str] = &["", "info", "warn", "ok", "bad"];
+/// Most stages a workspace can have: past this it is not a pipeline any more.
+pub const CONTACT_STAGES_MAX: usize = 12;
+
+/// The stages a workspace starts with, in pipeline order.
+pub fn default_contact_stages() -> Vec<ContactStage> {
+    [("lead", "Lead", ""), ("contacted", "Contacted", "info"), ("qualified", "Qualified", "warn"), ("customer", "Customer", "ok"), ("lost", "Not a fit", "bad")]
+        .iter()
+        .map(|(id, label, tone)| ContactStage { id: id.to_string(), label: label.to_string(), tone: tone.to_string() })
+        .collect()
+}
+
+/// A workspace's stages: its own when it set them, else the standard five.
+/// Anything unreadable is the standard five too, never an empty pipeline.
+pub async fn contact_stages(db: &Db, account_id: i64) -> Vec<ContactStage> {
+    let raw: String = sqlx::query_scalar(r#"SELECT contact_stages FROM account WHERE account_id=$1"#)
+        .bind(account_id)
+        .fetch_optional(db)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    match serde_json::from_str::<Vec<ContactStage>>(&raw) {
+        Ok(v) if !v.is_empty() => v,
+        _ => default_contact_stages(),
+    }
+}
+
+/// The list a person sent, made safe to keep: names trimmed and bounded, one
+/// of each, a known colour, and an id for every stage. A stage keeps its id
+/// only when the workspace already has it (`current`); a new one gets an id
+/// from its name. Err says what to fix.
+pub fn clean_contact_stages(wanted: &[ContactStage], current: &[ContactStage]) -> std::result::Result<Vec<ContactStage>, &'static str> {
+    if wanted.len() > CONTACT_STAGES_MAX {
+        return Err("that is more stages than a pipeline can hold: keep it to twelve");
+    }
+    let mut out: Vec<ContactStage> = Vec::new();
+    for w in wanted {
+        let label: String = w.label.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(40).collect();
+        if label.is_empty() {
+            return Err("give every stage a name");
+        }
+        if out.iter().any(|s| s.label.to_lowercase() == label.to_lowercase()) {
+            return Err("two stages have the same name");
+        }
+        let tone = if STAGE_TONES.contains(&w.tone.as_str()) { w.tone.clone() } else { String::new() };
+        let kept = current.iter().any(|c| c.id == w.id) && !out.iter().any(|s| s.id == w.id);
+        out.push(ContactStage { id: if kept { w.id.clone() } else { String::new() }, label, tone });
+    }
+    if out.is_empty() {
+        return Err("keep at least one stage");
+    }
+    // Ids for the new ones, after every kept id is known, so a new "Lead"
+    // never takes the id of a stage that was only renamed.
+    for i in 0..out.len() {
+        if !out[i].id.is_empty() {
+            continue;
+        }
+        let slug: String = out[i].label.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect();
+        let slug = if slug.is_empty() { "stage".to_string() } else { slug };
+        let mut id = slug.clone();
+        let mut n = 2;
+        while out.iter().any(|s| s.id == id) || current.iter().any(|c| c.id == id) {
+            id = format!("{slug}{n}");
+            n += 1;
+        }
+        out[i].id = id;
+    }
+    Ok(out)
+}
+
+/// Save a workspace's stages (already through [`clean_contact_stages`]).
+/// Contacts at a stage that is no longer there move to the first one, in the
+/// same transaction: nobody is ever left at a stage the page cannot show.
+/// Returns how many moved.
+pub async fn set_contact_stages(db: &Db, account_id: i64, stages: &[ContactStage]) -> Result<u64> {
+    let Some(first) = stages.first() else { bail!("keep at least one stage") };
+    let ids: Vec<String> = stages.iter().map(|s| s.id.clone()).collect();
+    let mut tx = db.begin().await?;
+    sqlx::query(r#"UPDATE account SET contact_stages=$2 WHERE account_id=$1"#)
+        .bind(account_id)
+        .bind(serde_json::to_string(stages)?)
+        .execute(&mut *tx)
+        .await?;
+    let moved = sqlx::query(r#"UPDATE contact SET stage=$2, updated_at=now() WHERE account_id=$1 AND NOT (stage = ANY($3))"#)
+        .bind(account_id)
+        .bind(&first.id)
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    tx.commit().await?;
+    Ok(moved)
+}
 
 /// What can be logged against a contact: (id, label).
 pub const ACTIVITY_KINDS: &[(&str, &str)] =
@@ -6574,9 +7317,9 @@ fn bounded(s: &str, max: usize) -> String {
 }
 
 impl ContactFields {
-    /// Trimmed, bounded, an unknown stage read as `lead`. Err when there is
-    /// nothing to call the contact by.
-    pub fn clean(&self) -> std::result::Result<ContactFields, &'static str> {
+    /// Trimmed, bounded, an unknown stage read as the workspace's first.
+    /// Err when there is nothing to call the contact by.
+    pub fn clean(&self, stages: &[ContactStage]) -> std::result::Result<ContactFields, &'static str> {
         let c = ContactFields {
             name: bounded(&self.name, 255),
             email: bounded(&self.email, 320).to_lowercase(),
@@ -6587,7 +7330,11 @@ impl ContactFields {
             linkedin: bounded(&self.linkedin, 2000),
             location: bounded(&self.location, 255),
             notes: bounded(&self.notes, 20_000),
-            stage: if CONTACT_STAGES.iter().any(|(id, _)| *id == self.stage) { self.stage.clone() } else { "lead".into() },
+            stage: if stages.iter().any(|s| s.id == self.stage) {
+                self.stage.clone()
+            } else {
+                stages.first().map(|s| s.id.clone()).unwrap_or_else(|| "lead".into())
+            },
             follow_up_on: self.follow_up_on,
         };
         if c.name.is_empty() && c.company.is_empty() && c.email.is_empty() {
@@ -6680,11 +7427,9 @@ pub async fn update_contact(db: &Db, account_id: i64, contact_id: i64, f: &Conta
         > 0)
 }
 
-/// Move a contact to another stage (the list's quick change).
+/// Move a contact to another stage (the list's quick change). The caller has
+/// checked `stage` against the workspace's own.
 pub async fn set_contact_stage(db: &Db, account_id: i64, contact_id: i64, stage: &str) -> Result<bool> {
-    if !CONTACT_STAGES.iter().any(|(id, _)| *id == stage) {
-        bail!("unknown stage");
-    }
     Ok(sqlx::query(r#"UPDATE contact SET stage=$3, updated_at=now() WHERE account_id=$1 AND contact_id=$2"#)
         .bind(account_id)
         .bind(contact_id)
@@ -6781,7 +7526,7 @@ pub async fn import_contact(
     let id: Option<i64> = sqlx::query_scalar(
         r#"INSERT INTO contact (account_id, name, email, phone, title, company, website, linkedin, location, notes, stage,
                                 source_kind, source_id, plan_id, source_plan, created_by)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'lead',$11,$12,$13,$14,$15)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$16,$11,$12,$13,$14,$15)
            ON CONFLICT DO NOTHING RETURNING contact_id"#,
     )
     .bind(account_id)
@@ -6799,6 +7544,7 @@ pub async fn import_contact(
     .bind(plan.0)
     .bind(bounded(plan.1, 255))
     .bind(by)
+    .bind(&f.stage)
     .fetch_optional(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -7378,6 +8124,30 @@ pub async fn list_outreach(db: &Db, account_id: i64, limit: i64) -> Result<Vec<O
     Ok(rows.iter().map(OutreachRow::from_row).collect::<Result<Vec<_>, _>>()?)
 }
 
+/// A value that changes whenever any draft of the workspace is written,
+/// edited, queued or sent: for telling an open panel to look again.
+pub async fn outreach_stamp(db: &Db, account_id: i64) -> Result<String> {
+    let (n, at, queued, sent): (i64, Option<DateTime<Utc>>, i64, i64) = sqlx::query_as(
+        r#"SELECT count(*), max(updated_at), count(*) FILTER (WHERE send_channel <> '' AND sent_at IS NULL), count(sent_at)
+           FROM outreach WHERE account_id=$1"#,
+    )
+    .bind(account_id)
+    .fetch_one(db)
+    .await?;
+    Ok(format!("{n}/{}/{queued}/{sent}", at.map(|t| t.timestamp_micros()).unwrap_or(0)))
+}
+
+/// Record a draft's recipient's LinkedIn profile, learnt after it was written.
+pub async fn set_outreach_linkedin(db: &Db, account_id: i64, outreach_id: i64, url: &str) -> Result<()> {
+    sqlx::query("UPDATE outreach SET recipient_linkedin=$3 WHERE account_id=$1 AND outreach_id=$2")
+        .bind(account_id)
+        .bind(outreach_id)
+        .bind(url)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// How a draft can be sent from the Chrome extension.
 pub const SEND_CHANNELS: &[&str] = &["linkedin", "reddit"];
 
@@ -7549,6 +8319,140 @@ pub async fn recent_executions_admin(db: &Db, host_id: Option<i64>, slot: Option
     .fetch_all(db)
     .await?;
     Ok(rows.iter().map(AdminExecutionRow::from_row).collect::<Result<Vec<_>, _>>()?)
+}
+
+// ---- plan debugger (admin) ---------------------------------------------------
+// The operator's view across every workspace, like `recent_executions_admin`:
+// these are never reached from a customer's request.
+
+/// Runs for the debugger's list, newest first. `q` narrows it: a number is a
+/// run or a plan, anything else is looked for in the plan's name and the
+/// workspace's email.
+pub async fn debug_runs(db: &Db, q: &str, limit: i64) -> Result<Vec<Value>> {
+    let q = q.trim();
+    let number: Option<i64> = q.trim_start_matches('#').parse().ok();
+    let like = format!("%{}%", q.to_lowercase().replace('%', "").replace('_', " "));
+    Ok(sqlx::query_scalar(
+        r#"SELECT to_jsonb(x) FROM (
+             SELECT r.execution_id, r.plan_id, r.account_id, p.source, p.kind, a.email, r.status, r.trigger, r.started_at,
+                    r.finished_at, r.new_prospects, r.not_kept, r.web_searches, r.input_tokens + r.output_tokens AS tokens,
+                    r.model_scrape
+             FROM execution r JOIN plan p ON p.plan_id=r.plan_id JOIN account a ON a.account_id=r.account_id
+             WHERE $1 = ''
+                OR ($2::bigint IS NOT NULL AND (r.execution_id=$2 OR r.plan_id=$2))
+                OR ($2::bigint IS NULL AND (lower(p.source) LIKE $3 OR lower(a.email) LIKE $3))
+             ORDER BY r.execution_id DESC LIMIT $4) x"#,
+    )
+    .bind(q)
+    .bind(number)
+    .bind(&like)
+    .bind(limit.clamp(1, 500))
+    .fetch_all(db)
+    .await?)
+}
+
+/// Every workspace's plans for the operator's Logs page, newest first, each
+/// with its last run. `q` narrows it the way `debug_runs` does: a number is a
+/// plan or a workspace, anything else is looked for in the plan's name and
+/// the workspace's email.
+pub async fn admin_plans(db: &Db, q: &str, limit: i64) -> Result<Vec<Value>> {
+    let q = q.trim();
+    let number: Option<i64> = q.trim_start_matches('#').parse().ok();
+    let like = format!("%{}%", q.to_lowercase().replace('%', "").replace('_', " "));
+    Ok(sqlx::query_scalar(
+        r#"SELECT to_jsonb(x) FROM (
+             SELECT p.plan_id, p.account_id, p.source, p.kind, p.draft_status, p.require_contact, p.target_prospects, p.schedule_enabled,
+                    a.email, l.execution_id AS last_run, l.status AS last_status, l.started_at AS last_started,
+                    l.new_prospects AS last_found, l.not_kept AS last_not_kept
+             FROM plan p JOIN account a ON a.account_id=p.account_id
+             LEFT JOIN LATERAL (SELECT r.execution_id, r.status, r.started_at, r.new_prospects, r.not_kept
+                                FROM execution r WHERE r.plan_id=p.plan_id ORDER BY r.execution_id DESC LIMIT 1) l ON true
+             WHERE $1 = ''
+                OR ($2::bigint IS NOT NULL AND (p.plan_id=$2 OR p.account_id=$2))
+                OR ($2::bigint IS NULL AND (lower(p.source) LIKE $3 OR lower(a.email) LIKE $3))
+             ORDER BY coalesce(l.execution_id, 0) DESC, p.plan_id DESC LIMIT $4) x"#,
+    )
+    .bind(q)
+    .bind(number)
+    .bind(&like)
+    .bind(limit.clamp(1, 500))
+    .fetch_all(db)
+    .await?)
+}
+
+/// What the database holds about one run and what it left behind: the run,
+/// its workspace, the rows first seen while it ran, who it turned away, the
+/// searches and pages its plan's trail recorded in that time, and what is
+/// waiting for the next run. `None` when there is no such run. The plan, the
+/// settings and the log are added by the caller.
+pub async fn debug_bundle(db: &Db, execution_id: i64) -> Result<Option<Value>> {
+    let run: Option<Value> = sqlx::query_scalar(r#"SELECT to_jsonb(r) FROM execution r WHERE r.execution_id=$1"#).bind(execution_id).fetch_optional(db).await?;
+    let Some(run) = run else { return Ok(None) };
+    let plan_id = run["plan_id"].as_i64().unwrap_or(0);
+    let account_id = run["account_id"].as_i64().unwrap_or(0);
+    // The run's own window; one still going is open-ended.
+    const WINDOW: &str = "(SELECT started_at FROM execution WHERE execution_id=$2) AND coalesce((SELECT finished_at FROM execution WHERE execution_id=$2), now())";
+    let list = |sql: String| async move {
+        sqlx::query_scalar::<_, Value>(&sql).bind(plan_id).bind(execution_id).fetch_all(db).await
+    };
+    let workspace: Option<Value> = sqlx::query_scalar(
+        r#"SELECT to_jsonb(x) FROM (SELECT account_id, email, sell_usd_per_mtoken, modules, created_at FROM account WHERE account_id=$1) x"#,
+    )
+    .bind(account_id)
+    .fetch_optional(db)
+    .await?;
+    let people = list(format!(
+        r#"SELECT to_jsonb(x) FROM (SELECT source_key, name, title, company, email, email_status, phone, website, linkedin, location, first_seen_utc
+           FROM prospect WHERE plan_id=$1 AND first_seen_utc BETWEEN {WINDOW} ORDER BY prospect_id LIMIT 300) x"#
+    ))
+    .await?;
+    let rows = list(format!(
+        r#"SELECT to_jsonb(x) FROM (SELECT source_key, title, url, fields_json, first_seen_utc
+           FROM artifact WHERE plan_id=$1 AND first_seen_utc BETWEEN {WINDOW} ORDER BY artifact_id LIMIT 300) x"#
+    ))
+    .await?;
+    let turned_away = list(format!(
+        r#"SELECT to_jsonb(x) FROM (SELECT source_key, label, reason, require_contact, turned_away_at, row_json
+           FROM turned_away WHERE plan_id=$1 AND turned_away_at BETWEEN {WINDOW} ORDER BY turned_away_at LIMIT 500) x"#
+    ))
+    .await?;
+    let searches = list(format!(
+        r#"SELECT to_jsonb(x) FROM (SELECT query, engine, hits, max_depth, new_prospects, tokens, first_used_at, last_used_at
+           FROM search_query WHERE plan_id=$1 AND last_used_at BETWEEN {WINDOW} ORDER BY last_used_at LIMIT 500) x"#
+    ))
+    .await?;
+    let pages = list(format!(
+        r#"SELECT to_jsonb(x) FROM (SELECT url, host, visits, first_seen_at, last_seen_at
+           FROM visited_page WHERE plan_id=$1 AND last_seen_at BETWEEN {WINDOW} ORDER BY last_seen_at LIMIT 800) x"#
+    ))
+    .await?;
+    let waiting: i64 = sqlx::query_scalar(r#"SELECT count(*) FROM candidate WHERE plan_id=$1"#).bind(plan_id).fetch_one(db).await?;
+    let held: i64 = sqlx::query_scalar(r#"SELECT (SELECT count(*) FROM prospect WHERE plan_id=$1) + (SELECT count(*) FROM artifact WHERE plan_id=$1)"#)
+        .bind(plan_id)
+        .fetch_one(db)
+        .await?;
+    Ok(Some(serde_json::json!({
+        "run": run,
+        "workspace": workspace,
+        "kept": { "people": people, "rows": rows },
+        "turned_away": turned_away,
+        "trail": { "searches": searches, "pages": pages },
+        "plan_totals": { "results_held": held, "candidates_waiting": waiting },
+    })))
+}
+
+/// A plan's latest runs with what each one recorded, newest first, for the
+/// debugger's run-against-run table.
+pub async fn debug_plan_runs(db: &Db, plan_id: i64, limit: i64) -> Result<Vec<Value>> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT to_jsonb(x) FROM (SELECT execution_id, status, trigger, started_at, finished_at, new_prospects, not_kept, web_searches,
+                  input_tokens + output_tokens AS tokens, cost_usd_micros, model_scrape, skipped_reason
+           FROM execution WHERE plan_id=$1 ORDER BY execution_id DESC LIMIT $2) x"#,
+    )
+    .bind(plan_id)
+    .bind(limit.clamp(1, 50))
+    .fetch_all(db)
+    .await?)
 }
 
 // ---- support chat ------------------------------------------------------------
@@ -7864,6 +8768,75 @@ pub async fn support_customer_seen(db: &Db, conversation_id: i64) -> Result<()> 
         .execute(db)
         .await?;
     Ok(())
+}
+
+/// A reply was emailed to the person just now.
+pub async fn support_reply_emailed(db: &Db, conversation_id: i64) -> Result<()> {
+    sqlx::query(r#"UPDATE support_conversation SET reply_emailed_at=now() WHERE conversation_id=$1"#)
+        .bind(conversation_id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// The operator's replies this person has not read: written after they last
+/// had the chat open.
+const SUPPORT_UNREAD: &str = "m.conversation_id=c.conversation_id AND m.author='operator' \
+     AND (c.customer_seen_at IS NULL OR m.created_at > c.customer_seen_at)";
+
+/// Chats with a reply nobody was emailed about, unread `after_seconds` on:
+/// the person was on the page when it was written and left before it reached
+/// them. Claimed as it is read (the stamp), so two passes never both send.
+/// Only replies from the last hour, so turning this on does not email old ones.
+pub async fn claim_support_unseen(db: &Db, after_seconds: i64) -> Result<Vec<SupportConversation>> {
+    Ok(sqlx::query_as(&format!(
+        r#"UPDATE support_conversation c SET reply_emailed_at=now()
+           FROM (SELECT m.conversation_id, max(m.created_at) AS newest
+                 FROM support_message m JOIN support_conversation c ON {SUPPORT_UNREAD}
+                 WHERE m.created_at > now() - interval '1 hour' GROUP BY m.conversation_id) u
+           WHERE u.conversation_id=c.conversation_id
+             AND u.newest < now() - make_interval(secs => $1::double precision)
+             AND (c.reply_emailed_at IS NULL OR c.reply_emailed_at < u.newest)
+           RETURNING {}"#,
+        SUPPORT_COLS.split(", ").map(|col| format!("c.{}", col.trim())).collect::<Vec<_>>().join(", ")
+    ))
+    .bind(after_seconds as f64)
+    .fetch_all(db)
+    .await?)
+}
+
+/// Chats whose oldest unread reply has waited `after_minutes` and that have
+/// not been reminded since that moment came: one email per step of
+/// `support::REMIND_AFTER_MINUTES`, however many replies follow, and a chat
+/// first met long after several steps passed is reminded once, not once each.
+/// Nothing older than a week is reminded.
+pub async fn claim_support_reminders(db: &Db, after_minutes: i64) -> Result<Vec<SupportConversation>> {
+    Ok(sqlx::query_as(&format!(
+        r#"UPDATE support_conversation c SET reply_reminded_at=now()
+           FROM (SELECT m.conversation_id, min(m.created_at) AS oldest
+                 FROM support_message m JOIN support_conversation c ON {SUPPORT_UNREAD}
+                 GROUP BY m.conversation_id) u
+           WHERE u.conversation_id=c.conversation_id
+             AND u.oldest < now() - make_interval(mins => $1)
+             AND u.oldest > now() - interval '7 days'
+             AND (c.reply_reminded_at IS NULL OR c.reply_reminded_at < u.oldest + make_interval(mins => $1))
+           RETURNING {}"#,
+        SUPPORT_COLS.split(", ").map(|col| format!("c.{}", col.trim())).collect::<Vec<_>>().join(", ")
+    ))
+    .bind(after_minutes as i32)
+    .fetch_all(db)
+    .await?)
+}
+
+/// What the unread replies say, oldest first.
+pub async fn support_unread_replies(db: &Db, conversation_id: i64) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT m.body FROM support_message m JOIN support_conversation c ON {SUPPORT_UNREAD} \
+         WHERE c.conversation_id=$1 ORDER BY m.message_id LIMIT 10"
+    ))
+    .bind(conversation_id)
+    .fetch_all(db)
+    .await?)
 }
 
 /// Replies the customer has not seen yet.
@@ -8261,6 +9234,63 @@ mod tests {
 }
 
 #[cfg(test)]
+mod account_model_tests {
+    use super::*;
+
+    #[test]
+    fn a_workspaces_choice_outranks_the_installations_for_one_kind_of_plan() {
+        let map = |pairs: &[(&str, &str)]| -> HashMap<String, String> { pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+        let everyone = map(&[("scrape", "g:all"), ("report.scrape", "g:reports"), ("creeper.scrape", "g:creeper"), ("draft", "g:draft")]);
+        // The workspace researches on its own model, and has its own for creeper reports.
+        let merged = merge_models(everyone.clone(), map(&[("scrape", "w:all"), ("creeper.scrape", "w:creeper")]));
+        let of = |t: &str| crate::agent::models_for_plan_type(&merged, t);
+        assert_eq!(of("prospects")["scrape"], "w:all");
+        assert_eq!(of("report")["scrape"], "w:all", "its general choice beats everyone's report model");
+        assert_eq!(of("creeper")["scrape"], "w:creeper");
+        assert_eq!(of("report")["draft"], "g:draft");
+        // A workspace with no say gets the installation's, typed and all.
+        let merged = merge_models(everyone, HashMap::new());
+        assert_eq!(crate::agent::models_for_plan_type(&merged, "report")["scrape"], "g:reports");
+        assert_eq!(crate::agent::models_for_plan_type(&merged, "prospects")["scrape"], "g:all");
+    }
+
+    #[test]
+    fn a_workspaces_own_models_keep_only_real_stages_with_a_choice() {
+        let m = parse_account_models(r#"{"scrape":" openrouter:vendor/model ","draft":"","bogus":"x","creeper.scrape":"openai:gpt-9","report.enrich":"x"}"#);
+        assert_eq!(m.len(), 2);
+        assert_eq!(m["scrape"], "openrouter:vendor/model");
+        assert_eq!(m["creeper.scrape"], "openai:gpt-9");
+        assert!(parse_account_models("").is_empty());
+        assert!(parse_account_models("not json").is_empty());
+    }
+
+    /// Against the dev database: an account's own choice wins for its stage,
+    /// every other stage and every other account stay on the installation's.
+    #[tokio::test]
+    #[ignore = "needs the dev database"]
+    async fn an_accounts_model_overrides_the_default_for_that_account_only() {
+        let Ok(url) = crate::config::database_url() else { return };
+        let db = connect(&url, 2).await.unwrap();
+        migrate(&db).await.unwrap();
+        let id: i64 = sqlx::query_scalar("SELECT account_id FROM account ORDER BY account_id LIMIT 1").fetch_one(&db).await.unwrap();
+        let before: String = sqlx::query_scalar("SELECT stage_models FROM account WHERE account_id=$1").bind(id).fetch_one(&db).await.unwrap();
+        let everyone = stage_models(&db).await;
+
+        let own: HashMap<String, String> = [("scrape".to_string(), "openrouter:test/own".to_string()), ("draft".to_string(), String::new())].into();
+        assert!(set_account_stage_models(&db, id, &own).await.unwrap());
+        let now = stage_models_for(&db, id).await;
+        assert_eq!(now["scrape"], "openrouter:test/own");
+        assert_eq!(now.get("draft"), everyone.get("draft"), "a stage left empty follows everyone's");
+        assert_eq!(stage_models_for(&db, -1).await, everyone, "another account is untouched");
+
+        assert!(set_account_stage_models(&db, id, &HashMap::new()).await.unwrap());
+        assert_eq!(stage_models_for(&db, id).await, everyone);
+        assert!(!set_account_stage_models(&db, -1, &own).await.unwrap());
+        sqlx::query("UPDATE account SET stage_models=$2 WHERE account_id=$1").bind(id).bind(before).execute(&db).await.unwrap();
+    }
+}
+
+#[cfg(test)]
 mod kind_permission_tests {
     use super::*;
 
@@ -8312,6 +9342,69 @@ mod purge_tests {
             sqlx::query_as("SELECT to_address, kind, subject FROM mail_outbox WHERE account_id=$1").bind(a).fetch_all(&db).await.unwrap();
         assert_eq!(mail, vec![(email.clone(), "credit_grant".into(), "$100.00 in free credit added".into())]);
         purge_account(&db, a).await.unwrap();
+    }
+
+    /// Against the dev database: what a run leaves for the next one — rows it
+    /// did not get to, and rows it turned away.
+    #[tokio::test]
+    #[ignore = "needs the dev database"]
+    async fn a_run_leaves_its_leftovers_and_its_refusals_for_the_next() {
+        let db = connect(&crate::config::database_url().unwrap(), 2).await.unwrap();
+        let tag = chrono::Utc::now().timestamp_nanos_opt().unwrap();
+        let a: i64 = sqlx::query_scalar("INSERT INTO account (email) VALUES ($1) RETURNING account_id").bind(format!("left-{tag}@local.test")).fetch_one(&db).await.unwrap();
+        let plan: i64 = sqlx::query_scalar("INSERT INTO plan (account_id, source) VALUES ($1,'leftovers') RETURNING plan_id").bind(a).fetch_one(&db).await.unwrap();
+        let run = create_execution(&db, a, plan, "manual", &serde_json::json!({}), 0).await.unwrap();
+
+        // Leftovers: saved once, read back for the same plan shape only.
+        let rows = vec![("k1".to_string(), serde_json::json!({"name": "Jane"})), ("k2".to_string(), serde_json::json!({"name": "Sam"}))];
+        save_candidates(&db, plan, "shape-a", &rows).await.unwrap();
+        save_candidates(&db, plan, "shape-a", &rows).await.unwrap();
+        assert_eq!(load_candidates(&db, plan, "shape-a", 200).await.unwrap().len(), 2);
+        assert!(load_candidates(&db, plan, "shape-b", 200).await.unwrap().is_empty());
+        drop_candidates(&db, plan, &["k1".to_string()]).await.unwrap();
+        assert_eq!(load_candidates(&db, plan, "shape-a", 200).await.unwrap(), vec![serde_json::json!({"name": "Sam"})]);
+        // An edited plan saving its first leftovers clears the old plan's.
+        save_candidates(&db, plan, "shape-b", &[("k9".to_string(), serde_json::json!({"name": "Pat"}))]).await.unwrap();
+        assert!(load_candidates(&db, plan, "shape-a", 200).await.unwrap().is_empty());
+
+        // Sites a search opened for nothing: remembered for the plan as it is.
+        pass_over(&db, plan, "shape-b", &["acme.com".to_string(), "list.example".to_string()]).await.unwrap();
+        pass_over(&db, plan, "shape-b", &["acme.com".to_string()]).await.unwrap();
+        assert_eq!(passed_over(&db, plan, "shape-b", 60).await.unwrap().len(), 2);
+        assert!(passed_over(&db, plan, "shape-c", 60).await.unwrap().is_empty());
+        unpass(&db, plan, &["list.example".to_string()]).await.unwrap();
+        assert_eq!(passed_over(&db, plan, "shape-b", 60).await.unwrap(), vec!["acme.com".to_string()]);
+        prune_passed_over(&db, plan, "shape-c").await.unwrap();
+        assert!(passed_over(&db, plan, "shape-b", 60).await.unwrap().is_empty(), "an edited plan starts clean");
+
+        // Refusals: remembered under the must-haves they failed, counted on the run.
+        turn_away(&db, plan, Some(run), "k1", "Jane (Acme)", "no work email", "work_email", Some(&serde_json::json!({"name": "Jane"}))).await.unwrap();
+        // …with their details, for when the must-haves change: not under the same ones.
+        assert!(turned_away_under_other(&db, plan, "work_email").await.unwrap().is_empty());
+        assert_eq!(turned_away_under_other(&db, plan, "any,work_email,phone").await.unwrap(), vec![("k1".to_string(), serde_json::json!({"name": "Jane"}))]);
+        // Turned away again without details: the ones already held are kept.
+        turn_away(&db, plan, None, "k1", "Jane (Acme)", "no work email", "work_email", None).await.unwrap();
+        assert_eq!(turned_away_under_other(&db, plan, "phone").await.unwrap().len(), 1);
+        assert!(turned_away_keys(&db, plan, "work_email").await.unwrap().contains("k1"));
+        assert!(turned_away_keys(&db, plan, "work_email,personal_email").await.unwrap().is_empty(), "loosened must-haves let them back");
+        assert_eq!(turned_away_labels(&db, plan, "work_email", 40).await.unwrap(), vec!["Jane (Acme)".to_string()]);
+        assert_eq!(get_execution(&db, a, run).await.unwrap().unwrap().not_kept, 1);
+
+        // Someone another plan of the workspace already has, and only there.
+        let other: i64 = sqlx::query_scalar("INSERT INTO plan (account_id, source) VALUES ($1,'other') RETURNING plan_id").bind(a).fetch_one(&db).await.unwrap();
+        sqlx::query("INSERT INTO prospect (account_id, plan_id, source_key, name, company, email, phone) VALUES ($1,$2,'jane','Jane Doe','Acme Inc','jane@acme.com','555 0100')")
+            .bind(a)
+            .bind(other)
+            .execute(&db)
+            .await
+            .unwrap();
+        let k = known_person(&db, a, plan, " jane doe ", "ACME INC").await.unwrap().unwrap();
+        assert_eq!((k.email.as_str(), k.phone.as_str()), ("jane@acme.com", "555 0100"));
+        assert!(known_person(&db, a, other, "Jane Doe", "Acme Inc").await.unwrap().is_none(), "not from the plan itself");
+        assert!(known_person(&db, a + 1_000_000, plan, "Jane Doe", "Acme Inc").await.unwrap().is_none(), "not from another workspace");
+        // A queued run would keep the account (and start on a dev server).
+        finish_execution(&db, run, "cancelled", None).await.unwrap();
+        assert!(matches!(purge_account(&db, a).await.unwrap(), Purge::Done { .. }), "the test's account is removed");
     }
 
     /// Against the dev database: which design a draft is written to.

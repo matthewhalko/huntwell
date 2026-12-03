@@ -38,9 +38,7 @@ pub fn validate_signup(email: &str, password: &str) -> Result<()> {
     if email.len() < 3 || !email.contains('@') || email.contains(char::is_whitespace) || email.len() > 320 {
         bail!("a valid email address is required");
     }
-    if password.chars().count() < 10 {
-        bail!("password must be at least 10 characters");
-    }
+    // How strong it must be is the pool's policy: `identity::check_password`.
     if password.len() > 512 {
         bail!("password must be under 512 characters");
     }
@@ -269,6 +267,7 @@ pub async fn join_waitlist(
             tracing::warn!("could not queue the waitlist note to {email}: {e:#}");
         }
         tracing::info!("waitlist: {email} asked to join");
+        crate::alerts::queue(&state.db, "waitlist", crate::alerts::waitlist_text(&body.name, &email, &note)).await;
     }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -290,6 +289,9 @@ pub async fn config(State(state): State<App>) -> Json<serde_json::Value> {
         // A dev server lets "test" with no password in (`dev_login`); the
         // sign-in form relaxes its fields to match.
         "dev_login": dev_login_allowed(&state),
+        // The pool's own password policy, so the forms ask for exactly what
+        // the pool will accept.
+        "password": crate::identity::password_policy().await,
     }))
 }
 
@@ -314,6 +316,7 @@ async fn dev_login(state: &App, headers: &axum::http::HeaderMap) -> Result<Respo
     let acc = store::get_account(&state.db, acc.account_id).await?.unwrap_or(acc);
     tracing::warn!(account_id = acc.account_id, "dev sign-in as {DEV_LOGIN_EMAIL}, without a password");
     let cookie = start_session(state, acc.account_id, &user_agent(headers)).await?;
+    crate::alerts::queue(&state.db, "signin", crate::alerts::signin_text(&acc.display_name, &acc.email)).await;
     Ok(([(header::SET_COOKIE, cookie)], Json(me_json(&acc, state))).into_response())
 }
 
@@ -325,6 +328,30 @@ async fn start_session(state: &App, account_id: i64, ua: &str) -> Result<HeaderV
     let token = new_token();
     store::create_session(&state.db, account_id, &store::sha256_hex(&token), SESSION_TTL_HOURS, ua).await?;
     Ok(set_cookie(&token, state.dev, SESSION_TTL_HOURS * 3600))
+}
+
+/// One sign-up at a time makes the identity and its row. Two for the same
+/// address at once (a double submit) each replaced the other's pool user, and
+/// the row could end up bound to the one that was deleted: a password that
+/// "was not saved", refused at every sign-in after. Sign-ups are rare and the
+/// website is one process, so one lock for all of them is enough.
+static SIGNUP_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Make the pool user for a sign-up. Called only once the caller knows no
+/// account row owns this address's identity (there is no row, or it is the
+/// unverified, empty one being taken over) — so a user the pool already has
+/// under the name is a leftover (a sign-up that failed part-way, an account
+/// deleted while the pool was unreachable) that no one can sign in to, and it
+/// is replaced rather than blocking the address for good.
+async fn new_identity(email: &str, password: &str) -> anyhow::Result<String> {
+    match crate::identity::create_user(email, password).await {
+        Err(e) if e.to_string() == crate::cognito::USERNAME_TAKEN => {
+            tracing::warn!("sign-up: the pool held a user for {email} that no account owns — replacing it");
+            crate::identity::delete_user(email).await?;
+            crate::identity::create_user(email, password).await
+        }
+        other => other,
+    }
 }
 
 pub async fn signup(
@@ -361,6 +388,9 @@ pub async fn signup(
     }
     validate_signup(&body.email, &body.password).map_err(|e| bad_request(e.to_string()))?;
     validate_display_name(&body.display_name).map_err(|e| bad_request(e.to_string()))?;
+    // Before the pool is touched, and the same rule for every path below.
+    crate::identity::check_password(&body.password).await.map_err(|e| bad_request(e.to_string()))?;
+    let _one_at_a_time = SIGNUP_LOCK.lock().await;
     let name = if body.display_name.trim().is_empty() {
         body.email.split('@').next().unwrap_or("").to_string()
     } else {
@@ -377,17 +407,13 @@ pub async fn signup(
         if existing.email_verified_at.is_some() || store::account_holds_anything(&state.db, existing.account_id).await? {
             return Err(bad_request("an account with that email already exists"));
         }
-        // Before anything is deleted: a password the pool would refuse must
-        // not cost the address its current identity.
-        crate::identity::check_password_strength(&body.password).map_err(|e| bad_request(e.to_string()))?;
         if let Err(e) = crate::identity::delete_user(&body.email).await {
             tracing::warn!("could not replace the identity for {}: {e:#}", body.email);
         }
-        let sub = crate::identity::create_user(&body.email, &body.password).await.map_err(identity_error)?;
+        let sub = new_identity(&body.email, &body.password).await.map_err(identity_error)?;
         let acc = store::reclaim_unverified_account(&state.db, existing.account_id, &name, &sub).await?;
         crate::throttle::SIGNUPS.note(&ip.to_string());
-        let acc = spend_invitation(&state, invitation.as_ref(), acc).await?;
-        begin_verification(&state, &acc).await?;
+        let acc = finish_signup(&state, invitation.as_ref(), acc).await;
         prime_enrolment(&acc, &body.password).await;
         let cookie = start_session(&state, acc.account_id, &user_agent(&headers)).await?;
         return Ok(([(header::SET_COOKIE, cookie)], Json(me_json(&acc, &state))).into_response());
@@ -395,7 +421,7 @@ pub async fn signup(
     // The pool owns the password: the user is created there first, and the
     // account row is written only once that credential exists, so a failure
     // cannot leave an account nobody can sign in to.
-    let sub = crate::identity::create_user(&body.email, &body.password).await.map_err(identity_error)?;
+    let sub = new_identity(&body.email, &body.password).await.map_err(identity_error)?;
     let acc = match store::create_account(&state.db, &body.email, &name, &sub).await {
         Ok(acc) => acc,
         Err(e) => {
@@ -408,8 +434,7 @@ pub async fn signup(
         }
     };
     crate::throttle::SIGNUPS.note(&ip.to_string());
-    let acc = spend_invitation(&state, invitation.as_ref(), acc).await?;
-    begin_verification(&state, &acc).await?;
+    let acc = finish_signup(&state, invitation.as_ref(), acc).await;
     prime_enrolment(&acc, &body.password).await;
     let cookie = start_session(&state, acc.account_id, &user_agent(&headers)).await?;
     let acc = store::get_account(&state.db, acc.account_id).await?.unwrap_or(acc);
@@ -474,7 +499,36 @@ pub async fn login(
     // Only now that the subject is known to be this account's.
     crate::identity::remember_access_token(acc.account_id, &access_token);
     let cookie = start_session(&state, acc.account_id, &user_agent(&headers)).await?;
+    crate::alerts::queue(&state.db, "signin", crate::alerts::signin_text(&acc.display_name, &acc.email)).await;
     Ok(([(header::SET_COOKIE, cookie)], Json(me_json(&acc, &state))).into_response())
+}
+
+/// What follows the account being made: the invitation is used up and the
+/// address confirmed (or its code sent). The account and its password exist by
+/// now, so nothing here may fail the sign-up: an error shown at this point
+/// sent people back to a form that then said the address was taken, or that
+/// the invitation had been used. A step that fails is logged, and what it
+/// leaves undone has its own way back — an unverified account is asked for a
+/// code, and "send a new code" sends one.
+async fn finish_signup(state: &App, invitation: Option<&Invitation>, acc: Account) -> Account {
+    let account_id = acc.account_id;
+    let acc = match spend_invitation(state, invitation, acc.clone()).await {
+        Ok(acc) => acc,
+        Err(e) => {
+            tracing::error!("sign-up: account {account_id} was made but its invitation could not be marked used: {}", e.1);
+            store::get_account(&state.db, account_id).await.ok().flatten().unwrap_or(acc)
+        }
+    };
+    if let Err(e) = begin_verification(state, &acc).await {
+        tracing::error!("sign-up: account {account_id} was made but its confirmation code could not be sent: {}", e.1);
+    }
+    let how = match invitation {
+        Some(Invitation::Platform { .. }) => "Invited from the waitlist",
+        Some(_) => "Invited to a team by a teammate",
+        None => "Open sign-up",
+    };
+    crate::alerts::queue(&state.db, "signup", crate::alerts::signup_text(&acc.display_name, &acc.email, how)).await;
+    acc
 }
 
 /// Use up the invitation an account was made with.
@@ -485,8 +539,10 @@ pub async fn login(
 /// nothing, so the code is still sent.
 async fn spend_invitation(state: &App, invitation: Option<&Invitation>, acc: Account) -> Result<Account, ApiError> {
     let Some(Invitation::Platform { .. }) = invitation else { return Ok(acc) };
-    store::mark_waitlist_joined(&state.db, &acc.email, acc.account_id).await?;
+    // Verified first: if the second write fails, the link still works and the
+    // person is not left with an account that asks for a code nobody sent.
     store::mark_email_verified(&state.db, acc.account_id).await?;
+    store::mark_waitlist_joined(&state.db, &acc.email, acc.account_id).await?;
     tracing::info!("waitlist: {} joined by invitation", acc.email);
     Ok(store::get_account(&state.db, acc.account_id).await?.unwrap_or(acc))
 }
@@ -610,6 +666,7 @@ pub async fn mfa(
     }
     crate::identity::remember_access_token(acc.account_id, &access_token);
     let cookie = start_session(&state, acc.account_id, &user_agent(&headers)).await?;
+    crate::alerts::queue(&state.db, "signin", crate::alerts::signin_text(&acc.display_name, &acc.email)).await;
     Ok(([(header::SET_COOKIE, cookie)], Json(me_json(&acc, &state))).into_response())
 }
 
@@ -778,7 +835,7 @@ pub async fn reset(
     // Before the code is looked at: checking it uses it up, so a password the
     // pool would refuse must be turned away first, or the person's next try —
     // with a good password — finds their code spent.
-    crate::identity::check_password_strength(&body.password).map_err(|e| bad_request(e.to_string()))?;
+    crate::identity::check_password(&body.password).await.map_err(|e| bad_request(e.to_string()))?;
     let acc = match store::check_reset_code(&state.db, &email, &store::sha256_hex(&code)).await? {
         store::CodeCheck::Verified(acc) => acc,
         store::CodeCheck::Wrong { left } => {
@@ -810,7 +867,7 @@ async fn reset_by_link(state: &App, ip: &str, token: &str, password: &str) -> Re
         return Err(ApiError(StatusCode::GONE, RESET_LINK_GONE.into()));
     };
     validate_signup(&acc.email, password).map_err(|e| bad_request(e.to_string()))?;
-    crate::identity::check_password_strength(password).map_err(|e| bad_request(e.to_string()))?;
+    crate::identity::check_password(password).await.map_err(|e| bad_request(e.to_string()))?;
     let Some(acc) = store::claim_reset_link(&state.db, &hash).await? else {
         // Spent between the look and the claim — by the other of two submits.
         return Err(ApiError(StatusCode::GONE, RESET_LINK_GONE.into()));
@@ -850,6 +907,8 @@ pub fn me_json(acc: &Account, state: &App) -> serde_json::Value {
         "timezone": acc.timezone,
         "timezone_auto": acc.timezone_auto,
         "theme": acc.theme,
+        "advanced": acc.advanced,
+        "home_background": acc.home_background,
         "created_at": acc.created_at.to_rfc3339(),
         "email_verified": acc.email_verified_at.is_some(),
         "mfa_enabled": acc.mfa_enabled_at.is_some(),
@@ -914,6 +973,12 @@ pub struct PrefsBody {
     pub platform_ack: Option<bool>,
     #[serde(default)]
     pub theme: Option<String>,
+    /// The top bar's Advanced toggle.
+    #[serde(default)]
+    pub advanced: Option<bool>,
+    /// The home page's backdrop (Settings → Appearance).
+    #[serde(default)]
+    pub home_background: Option<String>,
     /// Set by the first-run setup dialog when it is submitted, so saving the
     /// profile and marking setup done is one request.
     #[serde(default)]
@@ -942,12 +1007,21 @@ pub async fn update_me(State(state): State<App>, AuthUser(acc): AuthUser, Json(b
         return Err(bad_request(format!("unknown timezone {tz:?}")));
     }
     let theme = body.theme.unwrap_or(acc.theme.clone());
-    if !["light", "dark", "system"].contains(&theme.as_str()) {
-        return Err(bad_request("theme must be light, dark or system"));
+    if !store::THEMES.contains(&theme.as_str()) {
+        return Err(bad_request("unknown theme"));
     }
     let name = body.display_name.unwrap_or(acc.display_name.clone());
     validate_display_name(&name).map_err(|e| bad_request(e.to_string()))?;
     store::update_account_prefs(&state.db, acc.account_id, &name, &tz, tz_auto, &theme).await?;
+    if let Some(on) = body.advanced {
+        store::set_advanced(&state.db, acc.account_id, on).await?;
+    }
+    if let Some(bg) = body.home_background.as_deref() {
+        if !store::HOME_BACKGROUNDS.contains(&bg) {
+            return Err(bad_request("unknown background"));
+        }
+        store::set_home_background(&state.db, acc.account_id, bg).await?;
+    }
     if tz != acc.timezone {
         // A schedule is local wall-clock; a new zone moves every NextRunAt.
         let plans = store::list_plans(&state.db, acc.account_id).await?;
@@ -1022,6 +1096,5 @@ mod tests {
     fn signup_validation() {
         assert!(validate_signup("a@b.co", "longenoughpassword").is_ok());
         assert!(validate_signup("nope", "longenoughpassword").is_err());
-        assert!(validate_signup("a@b.co", "short").is_err());
     }
 }

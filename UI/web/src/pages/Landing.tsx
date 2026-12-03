@@ -4,6 +4,7 @@ import { SiteFooter, SiteHeader } from '../components/Site'
 import { useAuth } from '../auth'
 import { useAuthConfig } from './Auth'
 import LiveDemo from '../components/LiveDemo'
+import { PatternBackdrop } from '../components/PatternBackdrop'
 
 /// What Huntwell does, in the order someone new cares about it: the thing it
 /// builds, the three shapes that thing comes in, and the fact that it is not a
@@ -142,7 +143,8 @@ export default function Landing() {
   const ex = EXAMPLES[i]
 
   return (
-    <div className="landing">
+    <div className="landing live">
+      <PatternBackdrop tone="page" />
       <SiteHeader />
 
       <section className="hero">
@@ -205,7 +207,7 @@ export default function Landing() {
                   <text className="fl-tag" x="128" y="162">{ex.cols[1]}</text>
                   <text className="fl-tag" x="216" y="162">{ex.cols[2]}</text>
                   <line className="fl-rule" x1="40" y1="170" x2="280" y2="170" />
-                  <text className="fl-spark" x="286" y="152" textAnchor="middle">✦</text>
+                  <g className="fl-spark" transform="translate(279 139) scale(0.25)"><circle cx="32" cy="32" r="5" fill="url(#fl-grad)" /><circle cx="32" cy="32" r="13.5" fill="none" stroke="url(#fl-grad)" strokeWidth="5" /><path d="M55.18 25.79A24 24 0 1 1 38.21 8.82" fill="none" stroke="url(#fl-grad)" strokeWidth="5" strokeLinecap="round" /></g>
                   {ROWS.map(([a, b, c], r) => (
                     <React.Fragment key={r}>
                       <rect className="fl-bar" x="40" y={182 + r * 20} width={a} height="9" rx="4" />
@@ -217,7 +219,7 @@ export default function Landing() {
               ) : (
                 <>
                   <rect className="fl-bar" x="40" y="156" width="132" height="11" rx="5" />
-                  <text className="fl-spark" x="286" y="167" textAnchor="middle">✦</text>
+                  <g className="fl-spark" transform="translate(279 154) scale(0.25)"><circle cx="32" cy="32" r="5" fill="url(#fl-grad)" /><circle cx="32" cy="32" r="13.5" fill="none" stroke="url(#fl-grad)" strokeWidth="5" /><path d="M55.18 25.79A24 24 0 1 1 38.21 8.82" fill="none" stroke="url(#fl-grad)" strokeWidth="5" strokeLinecap="round" /></g>
                   {LINES.map((w, r) => (
                     <rect className="fl-line-bar" key={r} x="40" y={182 + r * 15} width={w} height="6" rx="3" />
                   ))}

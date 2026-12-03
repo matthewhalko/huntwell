@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import type { ColDef } from 'ag-grid-community'
 import { api, Artifact, can, FieldSpec, fmtDate, usd } from '../api'
-import { useAuth } from '../auth'
+import { useAdvanced, useAuth } from '../auth'
 import { ResultDialog } from './ResultDialog'
 import { useDraftOutreach } from '../pages/Outreach'
 import { Loading } from './ui'
-import Grid, { LINK_COLUMN, useNarrow } from './Grid'
+import Grid, { DropOrder, LINK_COLUMN, useNarrow } from './Grid'
 import { useLoadView } from './Skeleton'
 import { AddToCrm } from '../pages/Crm'
 
@@ -14,10 +14,14 @@ const NUMERIC = (t: string) => t === 'money' || t === 'number'
 // A schema-driven results table for custom-artifact plans (the counterpart of
 // ProspectTable). The columns arrive with the rows: a plan's own definition
 // stays on the server, so the results endpoint is what describes their shape.
-export function ArtifactTable({ planId }: { planId: number }) {
+/// `live`: the plan is running, so the table keeps reading while it does and
+/// rows show up as they are saved (and once more when the run ends).
+export function ArtifactTable({ planId, live }: { planId: number; live?: boolean }) {
   const { me } = useAuth()
   const write = can(me, 'plans')
   const outreach = useDraftOutreach()
+  // Outreach and the CRM are advanced mode's (the top bar's toggle).
+  const advanced = useAdvanced()
   const [rows, setRows] = useState<Artifact[] | null>(null)
   const [schema, setSchema] = useState<FieldSpec[]>([])
   const [total, setTotal] = useState(0)
@@ -49,6 +53,16 @@ export function ArtifactTable({ planId }: { planId: number }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [planId, search, page])
+
+  useEffect(() => {
+    if (!live) return
+    const t = setInterval(() => document.visibilityState === 'visible' && load().catch(() => {}), 4000)
+    return () => {
+      clearInterval(t)
+      load().catch(() => {})
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live, planId, search, page])
 
   const del = async (id: number) => {
     await api.del(`/api/artifacts/${id}`)
@@ -84,6 +98,9 @@ export function ArtifactTable({ planId }: { planId: number }) {
     // Every column, phone or not: a phone shows these rows as cards (Grid),
     // which have room for all of them.
     const kept = (_f: FieldSpec) => true
+    // On a window too narrow for every column, the later ones give way first
+    // (Grid's `drop`, below); the title, an email and the link always stay.
+    const isEmail = (f: FieldSpec) => /e-?mail/i.test(f.label || f.key)
     const out: ColDef<Artifact>[] = cols.filter(kept).map((f) => {
       const base: ColDef<Artifact> = {
         colId: f.key,
@@ -96,10 +113,11 @@ export function ArtifactTable({ planId }: { planId: number }) {
         },
       }
       if (f.type === 'url') return { ...base, ...LINK_COLUMN }
-      if (NUMERIC(f.type)) return { ...base, flex: 0.7, type: 'rightAligned' }
-      if (f.type === 'date') return { ...base, flex: 0.8 }
-      if (f.type === 'longtext') return { ...base, flex: 2 }
-      return { ...base, flex: f.role === 'title' ? 1.6 : 1.1 }
+      if (NUMERIC(f.type)) return { ...base, flex: 0.7, minWidth: 90, type: 'rightAligned' }
+      if (f.type === 'date') return { ...base, flex: 0.8, minWidth: 110 }
+      if (f.type === 'longtext') return { ...base, flex: 2, minWidth: 180 }
+      if (isEmail(f)) return { ...base, flex: 1.8, minWidth: 240 }
+      return { ...base, flex: f === title ? 1.6 : 1.1, minWidth: f === title ? 160 : 120 }
     })
     if (write) {
       out.push({
@@ -130,6 +148,15 @@ export function ArtifactTable({ planId }: { planId: number }) {
     return out
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [schema, write, narrow])
+  // Later columns give way first; the title, an email and links always stay.
+  const drop = useMemo<DropOrder>(() => {
+    const title = cols.find((f) => f.role === 'title') || cols.find((f) => f.type === 'text') || cols[0]
+    const out: DropOrder = {}
+    cols.forEach((f, i) => {
+      if (f !== title && f.type !== 'url' && !/e-?mail/i.test(f.label || f.key)) out[f.key] = i + 1
+    })
+    return out
+  }, [schema])
 
   const rowsView = useLoadView(rows !== null)
   if (rows === null || rowsView !== 'ready') return rowsView === 'skeleton' ? <Loading /> : null
@@ -151,9 +178,6 @@ export function ArtifactTable({ planId }: { planId: number }) {
           <span className="muted">
             {total} item{total === 1 ? '' : 's'}
           </span>
-          <a className="btn" href={`/api/artifacts.csv?plan_id=${planId}`}>
-            ⇩ Export CSV
-          </a>
         </div>
       </div>
 
@@ -165,6 +189,8 @@ export function ArtifactTable({ planId }: { planId: number }) {
         <Grid
           rows={rows}
           columns={columns}
+          drop={drop}
+          fill
           getRowId={(r) => String(r.artifact_id)}
           onRowClick={setOpen}
           options={{ tooltipShowDelay: 400 }}
@@ -200,7 +226,8 @@ export function ArtifactTable({ planId }: { planId: number }) {
           ]}
           onClose={() => setOpen(null)}
           actions={
-            write && (
+            write &&
+            advanced && (
               <span className="row outreach-go">
                 {outreach.picker}
                 <button className="btn primary sm" onClick={() => outreach.start({ artifact_id: open.artifact_id })} disabled={outreach.busy}>

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ago, api, can, fmtTokens, PlanSummary, scheduleLabel } from '../api'
-import { useAuth } from '../auth'
+import { useAdvanced, useAuth } from '../auth'
 import { Badge, Empty, Loading, Spinner, StatusBadge, StatusMark, useToast } from '../components/ui'
 import { ClockIcon } from '../components/icons'
 import { useLoadView } from '../components/Skeleton'
@@ -16,11 +16,13 @@ function PlanRow({ plan, onChange }: { plan: PlanSummary; onChange: () => void }
   const nav = useNavigate()
   const toast = useToast()
   const write = can(me, 'plans')
+  const advanced = useAdvanced()
   const run = async (e: React.MouseEvent) => {
     e.stopPropagation()
     try {
       const r = await api.post<{ execution_id: number }>('/api/executions', { plan_id: plan.PlanId, target: plan.TargetProspects || undefined })
-      nav(`/app/executions/${r.execution_id}`)
+      // Basic mode goes to the plan, whose page shows the run going.
+      nav(advanced ? `/app/executions/${r.execution_id}` : `/app/plans/${plan.PlanId}`)
     } catch (e: any) {
       toast(e.message, true)
     }
@@ -30,8 +32,13 @@ function PlanRow({ plan, onChange }: { plan: PlanSummary; onChange: () => void }
     await api.post(`/api/plans/${plan.PlanId}/favorite`, { favorite: !plan.Favorite })
     onChange()
   }
+  // A report plan's result is one document: a click opens it, ready to read
+  // or save as a PDF, rather than the plan's overview.
+  const hasReport = plan.Kind === 'report' && plan.prospects > 0
+  const open = () =>
+    hasReport ? nav(`/app/plans/${plan.PlanId}`, { state: { tab: 'results', view: true } }) : nav(`/app/plans/${plan.PlanId}`)
   return (
-    <tr className="clickable" onClick={() => nav(`/app/plans/${plan.PlanId}`)}>
+    <tr className="clickable" onClick={open}>
       {/* How it went last time, first thing on the row: it is what people scan
           this table for. Word on a desk, one glyph on a phone. */}
       <td className="col-status">
@@ -79,8 +86,6 @@ function PlanRow({ plan, onChange }: { plan: PlanSummary; onChange: () => void }
           </Badge>
         )}
       </td>
-      <td className="num">{plan.prospects}</td>
-      <td className="num">{plan.executions}</td>
       <td className="num">{plan.tokens ? fmtTokens(plan.tokens) : '—'}</td>
       <td className="nowrap muted">{plan.last_execution_status ? ago(plan.last_execution_at) : 'never run'}</td>
       <td className="num nowrap">
@@ -112,14 +117,18 @@ export default function Plans() {
     const t = setInterval(load, building ? 2500 : 10000)
     return () => clearInterval(t)
   }, [building])
-  const shown = (plans || []).filter((p) => p.Source.toLowerCase().includes(q.toLowerCase()))
+  // Newest activity first: a plan's last run, or when it was made if it has
+  // never run, so a plan just created is at the top before its first run.
+  const when = (p: PlanSummary) => Date.parse(p.last_execution_at || p.CreatedAt || '') || 0
+  const shown = (plans || [])
+    .filter((p) => p.Source.toLowerCase().includes(q.toLowerCase()))
+    .sort((a, b) => when(b) - when(a) || b.PlanId - a.PlanId)
   const plansView = useLoadView(plans !== null)
   return (
     <>
       <div className="page-head">
         <div>
           <h1>Search plans</h1>
-          <div className="sub">Active search plans you or your team have created.</div>
         </div>
         <div className="row">
           <input type="text" placeholder="Filter…" value={q} onChange={(e) => setQ(e.target.value)} className="head-filter" />
@@ -151,8 +160,6 @@ export default function Plans() {
                 <th className="col-star" />
                 <th>Plan</th>
                 <th>Collects</th>
-                <th className="num">Artifacts</th>
-                <th className="num">Executions</th>
                 <th className="num">Tokens</th>
                 <th>Last</th>
                 <th />

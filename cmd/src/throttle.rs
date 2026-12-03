@@ -114,6 +114,10 @@ pub static WAITLIST_REQUESTS: Limiter = Limiter::new(5, 60 * 60, 60 * 60);
 /// and a person working through a list does a few a minute, not dozens.
 pub static OUTREACH_DRAFTS: Limiter = Limiter::new(30, 60, 60);
 
+/// The extension assistant's steps, per workspace: each is a paid model call.
+/// A task is a few dozen; this stops a loop that has run away.
+pub static ASSISTANT_STEPS: Limiter = Limiter::new(120, 60, 60);
+
 /// Verification emails re-sent by one account: five an hour.
 pub static VERIFY_RESENDS: Limiter = Limiter::new(5, 60 * 60, 60 * 60);
 

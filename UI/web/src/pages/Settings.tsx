@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react'
 import { ago, api, BrowserConnection, fmtDate } from '../api'
-import { useAuth } from '../auth'
+import { useAdvanced, useAuth } from '../auth'
 import { Field, NewPasswordFields, PasswordInput, passwordsMatch, useToast } from '../components/ui'
-import { Theme, useTheme } from '../theme'
+import { PALETTES, Theme, useTheme } from '../theme'
 import { TeamSection } from '../components/TeamSection'
 import { CrmIntegrations } from '../components/CrmIntegrations'
 import { Picker } from '../components/Picker'
+import { HOME_BACKGROUNDS, HomeBackdrop } from '../components/HomeBackdrop'
 import { MfaSetup } from './Auth'
 
 /// Every zone this browser knows, for the picker. `supportedValuesOf` is the
@@ -30,8 +31,9 @@ function zoneList(here: string): string[] {
 }
 
 export default function Settings() {
-  const { me, refresh } = useAuth()
+  const { me, refresh, setHomeBackground } = useAuth()
   const { theme, setTheme } = useTheme()
+  const advanced = useAdvanced()
   const toast = useToast()
   const [name, setName] = useState(me?.display_name || '')
   const [cur, setCur] = useState('')
@@ -82,38 +84,56 @@ export default function Settings() {
       <div className="page-head">
         <div>
           <h1>Settings</h1>
-          <div className="sub">{me?.email}</div>
         </div>
       </div>
       <div className="two">
         <div className="stack">
           <TeamSection />
-          <CrmIntegrations />
+          {/* Connecting another CRM is advanced mode's. */}
+          {advanced && <CrmIntegrations />}
           <div className="card">
             <h3>Appearance</h3>
-            <div className="seg">
-              {(['light', 'dark', 'system'] as Theme[]).map((t) => (
-                <button key={t} className={theme === t ? 'active' : ''} onClick={() => pickTheme(t)}>
-                  {t[0].toUpperCase() + t.slice(1)}
+            <div className="th-pick" role="radiogroup" aria-label="Theme">
+              {[{ id: 'system', name: 'System' }, { id: 'light', name: 'Light' }, { id: 'dark', name: 'Dark' }, ...PALETTES].map((t) => (
+                <button key={t.id} type="button" role="radio" aria-checked={theme === t.id} className={'bg-tile' + (theme === t.id ? ' on' : '')} onClick={() => pickTheme(t.id)}>
+                  {t.id === 'system' ? (
+                    <span className="th-art split">
+                      <ThemeSwatch id="light" />
+                      <ThemeSwatch id="dark" />
+                    </span>
+                  ) : (
+                    <ThemeSwatch id={t.id} />
+                  )}
+                  <span className="bg-tile-name">{t.name}</span>
                 </button>
               ))}
             </div>
-            <p className="muted" style={{ marginTop: '0.6rem', marginBottom: 0 }}>
-              Saved to your account, so it follows you to another browser.
-            </p>
+            <h4 className="bg-pick-title">Home background</h4>
+            <div className="bg-pick" role="radiogroup" aria-label="Home background">
+              {HOME_BACKGROUNDS.map((b) => {
+                const on = (me?.home_background || '') === b.id
+                return (
+                  <button key={b.id || 'plain'} type="button" role="radio" aria-checked={on} className={'bg-tile' + (on ? ' on' : '')} onClick={() => setHomeBackground(b.id)}>
+                    <span className="bg-tile-art">
+                      <HomeBackdrop id={b.id} preview />
+                    </span>
+                    <span className="bg-tile-name">{b.name}</span>
+                  </button>
+                )
+              })}
+            </div>
           </div>
           <div className="card">
             <h3>Profile</h3>
+            <Field label="Email">
+              <input type="text" value={me?.email || ''} readOnly disabled />
+            </Field>
             <Field label="Display name">
               <input type="text" value={name} onChange={(e) => setName(e.target.value)} />
             </Field>
             <Field
               label="Timezone"
-              hint={
-                auto
-                  ? 'Taken from this browser. Scheduled searches run at this local time; pick one to set it yourself.'
-                  : 'Scheduled searches run at this local time, wherever you sign in from.'
-              }
+              hint={auto ? undefined : 'Scheduled searches run at this local time, wherever you sign in from.'}
             >
               <Picker value={zone} onChange={pickZone} options={zones.map((z) => ({ value: z, label: z.replace(/_/g, ' ') }))} />
             </Field>
@@ -385,5 +405,16 @@ function TwoFactor() {
         </>
       )}
     </div>
+  )
+}
+
+/// A theme as the app in miniature: its frame, a page, a card and a button,
+/// drawn from that theme's own tokens (`.pal-*` in styles.css).
+function ThemeSwatch({ id }: { id: string }) {
+  return (
+    <span className={`th-art pal-${id}`} aria-hidden>
+      <i className="th-rail" />
+      <i className="th-page" />
+    </span>
   )
 }

@@ -125,6 +125,12 @@ fn settable(key: &str) -> bool {
                 | "GROQ_API_KEY" | "GROQ_BASE_URL"
                 | "MISTRAL_API_KEY" | "MISTRAL_BASE_URL"
                 | "XAI_API_KEY" | "XAI_BASE_URL"
+                | "OPENROUTER_API_KEY" | "OPENROUTER_BASE_URL"
+                // Web search through an API instead of a browser (websearch.rs).
+                | "BRAVE_SEARCH_API_KEY"
+                | "SERPER_API_KEY"
+                // Jev, the check before a lookup (jev.rs).
+                | "TYPESAFE_API_KEY"
         )
 }
 

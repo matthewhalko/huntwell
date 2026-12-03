@@ -52,6 +52,9 @@ pub fn draft_request(sc: &SourceConfig) -> crate::plan_chat::PlanDraftRequest {
         // A plan that exists keeps working even if its kind was since turned
         // off: withdrawing a feature must not break what people already have.
         allowed: vec![sc.kind_of().as_str().to_string()],
+        require: sc.require_contact.clone(),
+        // The caller knows the workspace's modules; a plan alone does not.
+        creeper: false,
     }
 }
 
@@ -152,6 +155,11 @@ pub async fn serve(db: Db) -> Result<()> {
                     }
                 },
             };
+
+            // Read here, from the account's own row, whatever the queued brief
+            // said: a module switched off since must not still draft as if on.
+            let mut req = req;
+            req.creeper = store::has_module(&db, account_id, store::MODULE_CREEPER).await;
 
             tracing::info!(plan_id, account_id, "drafting");
             crate::web::api::run_draft(&db, account_id, plan_id, req, adopt_name).await;

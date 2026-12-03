@@ -39,6 +39,39 @@ pub async fn fetch(url: &str) -> Result<Page> {
     Ok(Page { url: url.to_string(), html: String::from_utf8_lossy(&f.bytes).into_owned() })
 }
 
+/// What a person reading the page would see, as plain text: scripts, styles
+/// and tags gone, the address or number behind a mailto: or tel: link kept
+/// beside its words, at most `max` characters. Scraped text: the caller marks
+/// it as data.
+pub fn text(html: &str, max: usize) -> String {
+    static DROP: OnceLock<Regex> = OnceLock::new();
+    static LINK: OnceLock<Regex> = OnceLock::new();
+    static BREAK: OnceLock<Regex> = OnceLock::new();
+    static TAG: OnceLock<Regex> = OnceLock::new();
+    let drop = DROP.get_or_init(|| Regex::new(r"(?is)<(script|style|noscript|svg|template|head)\b.*?</(script|style|noscript|svg|template|head)\s*>|<!--.*?-->").unwrap());
+    let link = LINK.get_or_init(|| Regex::new(r#"(?is)<a\s[^>]*?href\s*=\s*["'](?:mailto|tel):([^"'?]+)[^>]*>"#).unwrap());
+    let brk = BREAK.get_or_init(|| Regex::new(r"(?i)</?(p|div|br|li|tr|h[1-6]|section|article|address|footer|header|td|th)\b[^>]*>").unwrap());
+    let tag = TAG.get_or_init(|| Regex::new(r"(?s)<[^>]*>").unwrap());
+    let s = drop.replace_all(html, " ");
+    let s = link.replace_all(&s, " [$1] ");
+    let s = brk.replace_all(&s, "\n");
+    let s = tag.replace_all(&s, " ");
+    let s = s.replace("&nbsp;", " ").replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'").replace("&#x27;", "'").replace("&lt;", "<").replace("&gt;", ">");
+    let mut out = String::new();
+    for line in s.lines() {
+        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if line.is_empty() {
+            continue;
+        }
+        if out.chars().count() + line.chars().count() + 1 > max {
+            break;
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
+}
+
 pub fn host_of(url: &str) -> Option<String> {
     let rest = url.trim().split_once("://")?.1;
     let authority = rest.split(['/', '?', '#']).next()?;
@@ -169,5 +202,17 @@ mod tests {
     fn the_guard_decides_what_is_fetched() {
         assert!(!crate::guard::host_may_be_fetched("www.linkedin.com"), "a restricted platform is never fetched by our own code");
         assert!(crate::guard::host_may_be_fetched("cars.com"));
+    }
+
+    #[test]
+    fn a_page_reads_as_its_text() {
+        let html = r#"<html><head><title>T</title><style>p{color:red}</style></head><body><script>var a = "hidden@x.com";</script>
+            <div><h1>Our team</h1><p>Jane Doe, Partner &amp; founder</p><a href="mailto:jane@acme.test?subject=Hi">Email Jane</a>
+            <a href="tel:+17755550100">Call</a></div></body></html>"#;
+        let t = text(html, 4000);
+        assert!(t.contains("Our team") && t.contains("Jane Doe, Partner & founder"), "{t}");
+        assert!(t.contains("[jane@acme.test] Email Jane") && t.contains("[+17755550100] Call"), "what a link leads to is kept: {t}");
+        assert!(!t.contains("hidden@x.com") && !t.contains("color:red") && !t.contains('<'), "{t}");
+        assert!(text(html, 20).chars().count() <= 20, "and never more than asked for");
     }
 }

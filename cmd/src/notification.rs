@@ -92,6 +92,10 @@ pub async fn serve(db: Db) -> Result<()> {
         tick.tick().await;
         // Slack posts owed for runs' new results; see `slack`.
         crate::slack::drain(&db).await;
+        // And the operators' own alerts (a sign-up, a waitlist request…).
+        crate::alerts::drain(&db).await;
+        // Replies from support that people have not read (`support::remind`).
+        crate::support::remind(&db).await;
         loop {
             let mail = match store::claim_due_mail(&db, CLAIM_LEASE_SECONDS).await {
                 Ok(Some(m)) => m,

@@ -1,4 +1,5 @@
 import React from 'react'
+import { BrandMark } from '../components/icons'
 import { Link } from 'react-router-dom'
 
 /**
@@ -20,9 +21,7 @@ function Shell({ title, updated, children }: { title: string; updated: string; c
     <div className="landing">
       <header>
         <Link to="/" className="brand" style={{ color: 'var(--text)', padding: 0 }}>
-          <span className="grad-text" aria-hidden>
-            ✦
-          </span>
+          <BrandMark />
           <span className="word">huntwell</span>
         </Link>
         <div className="row">

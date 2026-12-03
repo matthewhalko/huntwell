@@ -4,7 +4,12 @@
 (function () {
   try {
     var t = localStorage.getItem('huntwell.theme') || 'system';
-    var dark = t === 'dark' || (t === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    // The colour themes (PALETTES in src/theme.tsx): which exist, which are dark.
+    var palettes = ['ocean', 'forest', 'sunset', 'grape', 'rose', 'slate', 'midnight', 'nebula', 'abyss', 'ember', 'terminal'];
+    var darkOnes = ['midnight', 'nebula', 'abyss', 'ember', 'terminal'];
+    var palette = palettes.indexOf(t) >= 0 ? t : '';
+    var dark = t === 'dark' || darkOnes.indexOf(t) >= 0 || (t === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    if (palette) document.documentElement.dataset.palette = palette;
   } catch (e) {}
 })();

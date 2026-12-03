@@ -52,3 +52,9 @@ ALTER TABLE public.support_conversation ADD COLUMN IF NOT EXISTS slack_thread_ts
 CREATE INDEX IF NOT EXISTS support_conversation_thread_idx ON public.support_conversation (slack_channel, slack_thread_ts) WHERE slack_thread_ts <> '';
 -- `status` may also be 'ended': the person ended the chat themselves. It stays
 -- readable to them, in their list of earlier chats; they write in a new one.
+-- When a reply was last emailed to the person, and when they were last
+-- reminded of one they still had not read (support.rs, `remind`). A reply
+-- used to be emailed only if they were already away when it was written:
+-- someone who closed the tab a minute after writing was never told.
+ALTER TABLE public.support_conversation ADD COLUMN IF NOT EXISTS reply_emailed_at  timestamptz;
+ALTER TABLE public.support_conversation ADD COLUMN IF NOT EXISTS reply_reminded_at timestamptz;

@@ -76,6 +76,7 @@ pub fn router(state: Admin) -> Router {
             .route("/admin/api/vms/{id}/start", post(start_vm))
             .route("/admin/api/accounts/{id}/connected-logins", axum::routing::put(put_account_connected_logins))
             .route("/admin/api/accounts/{id}/modules", axum::routing::put(put_account_modules))
+            .route("/admin/api/accounts/{id}/models", get(get_account_models).put(put_account_models))
             .route("/admin/api/accounts/{id}/mfa", axum::routing::delete(reset_account_mfa))
             .route("/admin/api/accounts/{id}/password-reset", post(send_password_reset))
             .route("/admin/api/support", get(support_inbox))
@@ -88,19 +89,33 @@ pub fn router(state: Admin) -> Router {
             .route("/admin/api/routing", get(get_routing).put(put_routing))
             .route("/admin/api/models", get(get_models).put(put_models))
             .route("/admin/api/models/available", get(available_models))
+            .route("/admin/api/websearch", get(get_websearch).put(put_websearch))
+            .route("/admin/api/jev", get(get_jev).put(put_jev))
+            .route("/admin/api/alerts", get(get_alerts))
+            .route("/admin/api/alerts/{event}", axum::routing::put(put_alert))
+            .route("/admin/api/alerts/{event}/test", post(test_alert))
             .route("/admin/api/features", get(get_features).put(put_features))
             .route("/admin/api/accounts", get(list_accounts))
+            .route("/admin/api/accounts/{id}", axum::routing::delete(delete_account))
             .route("/admin/api/waitlist", get(list_waitlist))
             .route("/admin/api/schedule", get(schedule))
             .route("/admin/api/waitlist/invite", post(invite_signup))
             .route("/admin/api/waitlist/{id}/approve", post(approve_waitlist))
             .route("/admin/api/waitlist/{id}/decline", post(decline_waitlist))
+            .route("/admin/api/waitlist/{id}/credit", axum::routing::put(put_signup_credit))
             .route("/admin/api/waitlist/{id}", axum::routing::delete(delete_waitlist))
             .route("/admin/api/accounts/{id}/kinds", axum::routing::put(put_account_kinds))
             .route("/admin/api/accounts/{id}/rate", axum::routing::put(put_account_rate))
             .route("/admin/api/accounts/{id}/credits", post(grant_credits))
+            .route("/admin/api/debug/runs", get(debug_runs))
+            .route("/admin/api/debug/run/{id}", get(debug_run))
             .route("/admin/api/executions", get(recent_executions))
             .route("/admin/api/executions/{id}/log", get(execution_log))
+            .route("/admin/api/executions/{id}/stop", post(stop_execution))
+            .route("/admin/api/plans", get(admin_plans))
+            .route("/admin/api/plans/{id}", get(admin_plan).put(put_admin_plan))
+            .route("/admin/api/plans/{id}/require", axum::routing::put(put_plan_require))
+            .route("/admin/api/plans/{id}/run", post(run_plan))
             .route("/admin/api/route-log", get(route_log))
                 .route_layer(middleware::from_fn_with_state(state.clone(), signed_in)),
         )
@@ -149,13 +164,34 @@ async fn signed_in(State(state): State<Admin>, req: Request<Body>, next: Next) -
 
 async fn require(state: &Admin, headers: &HeaderMap) -> Result<String, ApiError> {
     let tok = token_from(headers).ok_or(ApiError(StatusCode::UNAUTHORIZED, "sign in".into()))?;
-    state
-        .sessions
-        .lock()
-        .await
-        .get(&tok)
-        .cloned()
-        .ok_or(ApiError(StatusCode::UNAUTHORIZED, "sign in".into()))
+    session_email(state, &tok).await.ok_or(ApiError(StatusCode::UNAUTHORIZED, "sign in".into()))
+}
+
+/// How long a sign-in to the console lasts: the cookie's life and the row's.
+const SESSION_HOURS: i64 = 24;
+
+/// Whose session a cookie token is. The map in memory answers first; a token
+/// it does not know is looked up in `admin_session`, which is what survives a
+/// deploy or a restart of this process, and remembered from then on.
+async fn session_email(state: &Admin, tok: &str) -> Option<String> {
+    if let Some(email) = state.sessions.lock().await.get(tok).cloned() {
+        return Some(email);
+    }
+    let email = store::admin_session_email(&state.db, &store::sha256_hex(tok)).await.ok().flatten()?;
+    state.sessions.lock().await.insert(tok.to_string(), email.clone());
+    Some(email)
+}
+
+/// Sign `email` in: a new token, remembered here and in the database, and the
+/// cookie that carries it. A database that cannot be written still signs them
+/// in for the life of this process, as it always did.
+async fn start_session(state: &Admin, email: &str) -> String {
+    let tok = uuid_token();
+    if let Err(e) = store::create_admin_session(&state.db, &store::sha256_hex(&tok), email, SESSION_HOURS).await {
+        tracing::warn!("admin session not saved (it will not survive a restart): {e:#}");
+    }
+    state.sessions.lock().await.insert(tok.clone(), email.to_string());
+    format!("{COOKIE}={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}", SESSION_HOURS * 3600)
 }
 
 #[derive(Deserialize)]
@@ -182,9 +218,7 @@ async fn login(
     if dev_login_allowed() && req.email.trim().eq_ignore_ascii_case("test") && req.password.is_empty() {
         store::upsert_admin_user(&state.db, DEV_OPERATOR, "dev").await.map_err(internal)?;
         tracing::warn!("admin dev sign-in as {DEV_OPERATOR}, without a password");
-        let tok = uuid_token();
-        state.sessions.lock().await.insert(tok.clone(), DEV_OPERATOR.to_string());
-        let cookie = format!("{COOKIE}={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400");
+        let cookie = start_session(&state, DEV_OPERATOR).await;
         return Ok(([(header::SET_COOKIE, cookie)], Json(json!({"ok": true}))));
     }
     // The peer itself: nothing sits in front of the admin.
@@ -217,15 +251,14 @@ async fn login(
     };
     // A row from before the pool binds on first sign-in, like an account's.
     store::upsert_admin_user(&state.db, &email, &sub).await.map_err(internal)?;
-    let tok = uuid_token();
-    state.sessions.lock().await.insert(tok.clone(), email);
-    let cookie = format!("{COOKIE}={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400");
+    let cookie = start_session(&state, &email).await;
     Ok(([(header::SET_COOKIE, cookie)], Json(json!({"ok": true}))))
 }
 
 async fn logout(State(state): State<Admin>, headers: HeaderMap) -> impl IntoResponse {
     if let Some(tok) = token_from(&headers) {
         state.sessions.lock().await.remove(&tok);
+        let _ = store::delete_admin_session(&state.db, &store::sha256_hex(&tok)).await;
     }
     let cookie = format!("{COOKIE}=; Path=/; HttpOnly; Max-Age=0");
     ([(header::SET_COOKIE, cookie)], Json(json!({"ok": true})))
@@ -233,7 +266,7 @@ async fn logout(State(state): State<Admin>, headers: HeaderMap) -> impl IntoResp
 
 async fn session(State(state): State<Admin>, headers: HeaderMap) -> Json<Value> {
     let who = match token_from(&headers) {
-        Some(tok) => state.sessions.lock().await.get(&tok).cloned(),
+        Some(tok) => session_email(&state, &tok).await,
         None => None,
     };
     // `setupRequired` is what turns the sign-in card into the first-run form.
@@ -288,9 +321,7 @@ async fn claim(State(state): State<Admin>, Json(req): Json<Claim>) -> Result<imp
     // Signed in straight away: they just proved who they are twice over, and
     // bouncing them to a login form to retype the password they chose one
     // second ago is friction with nothing behind it.
-    let tok = uuid_token();
-    state.sessions.lock().await.insert(tok.clone(), email.clone());
-    let cookie = format!("{COOKIE}={tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400");
+    let cookie = start_session(&state, &email).await;
     Ok(([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true, "email": email }))))
 }
 
@@ -811,9 +842,9 @@ async fn get_routing(State(state): State<Admin>, headers: HeaderMap) -> Result<J
 async fn get_models(State(state): State<Admin>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
     require(&state, &headers).await?;
     let mut out = serde_json::Map::new();
-    for (stage, key) in crate::agent::STAGES {
-        let v = store::get_setting(&state.db, key).await.map_err(internal)?.unwrap_or_default();
-        out.insert(stage.to_string(), Value::String(v));
+    for (slot, key, _) in crate::agent::model_slots() {
+        let v = store::get_setting(&state.db, &key).await.map_err(internal)?.unwrap_or_default();
+        out.insert(slot, Value::String(v));
     }
     Ok(Json(Value::Object(out)))
 }
@@ -824,49 +855,235 @@ struct ModelsReq {
     models: std::collections::HashMap<String, String>,
 }
 
+/// Whether `value` may be saved as the model for `stage`: a well-formed id, a
+/// provider that is set up, and a model that provider still offers. "" is
+/// always fine (it means "the default"). Said now, at save, and not discovered
+/// by a run that has already spent its browser session.
+async fn check_stage_model(stage: &str, value: &str) -> Result<(), ApiError> {
+    if value.is_empty() {
+        return Ok(());
+    }
+    if crate::agent::normalize_model(value).is_none() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, format!("{value:?} is not a valid model id")));
+    }
+    if let Err(why) = crate::llm::parse_model_id(value).and_then(|engine| match engine {
+        crate::llm::Engine::Direct { .. } => crate::llm::for_model(value).map(|_| ()),
+        // Outreach and the assistant are one call from the website; the Cursor
+        // CLI cannot answer it, so a Cursor id there would switch them off.
+        crate::llm::Engine::Cursor { .. } if matches!(stage, "outreach" | "assistant") => {
+            Err(format!("{value} is a Cursor model; {stage} needs a provider model (provider:model)"))
+        }
+        crate::llm::Engine::Cursor { .. } => Ok(()),
+    }) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, why));
+    }
+    // Names get retired, and a retired one saved here is a run that dies at
+    // its first call with "this model is no longer available" — which is
+    // worth one request now to avoid.
+    if let Ok((provider, model)) = crate::llm::for_model(value) {
+        if let Ok(available) = provider.list_models().await {
+            if !available.is_empty() && !available.iter().any(|m| m == &model) {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!("{} does not offer {model} any more — pick one from the list", provider.label()),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// One workspace's own models, beside what everyone else runs on.
+async fn get_account_models(State(state): State<Admin>, headers: HeaderMap, Path(id): Path<i64>) -> Result<Json<Value>, ApiError> {
+    require(&state, &headers).await?;
+    Ok(Json(json!({
+        "models": store::account_stage_models(&state.db, id).await,
+        "defaults": store::stage_models(&state.db).await,
+    })))
+}
+
+/// Set a workspace's own models: every stage sent replaces what was there,
+/// "" (or a stage left out) puts that stage back on the installation's.
+/// From the workspace's next run or draft.
+async fn put_account_models(
+    State(state): State<Admin>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+    Json(body): Json<ModelsReq>,
+) -> Result<Json<Value>, ApiError> {
+    let who = require(&state, &headers).await?;
+    let mut own = std::collections::HashMap::new();
+    for (slot, _, stage) in crate::agent::model_slots() {
+        let value = body.models.get(&slot).map(|v| v.trim()).unwrap_or_default();
+        check_stage_model(stage, value).await?;
+        if !value.is_empty() {
+            own.insert(slot, value.to_string());
+        }
+    }
+    if !store::set_account_stage_models(&state.db, id, &own).await.map_err(internal)? {
+        return Err(ApiError(StatusCode::NOT_FOUND, "no such account".into()));
+    }
+    tracing::info!(operator = %who, account = id, stages = own.len(), "account models changed");
+    Ok(Json(json!({ "ok": true, "models": own })))
+}
+
 async fn put_models(State(state): State<Admin>, headers: HeaderMap, Json(body): Json<ModelsReq>) -> Result<Json<Value>, ApiError> {
     let who = require(&state, &headers).await?;
-    for (stage, key) in crate::agent::STAGES {
-        let Some(raw) = body.models.get(stage) else { continue };
+    for (slot, key, stage) in crate::agent::model_slots() {
+        let Some(raw) = body.models.get(&slot) else { continue };
         let value = raw.trim();
-        // "" is a real choice: it means "leave this stage on the CLI default".
-        if !value.is_empty() && crate::agent::normalize_model(value).is_none() {
-            return Err(ApiError(StatusCode::BAD_REQUEST, format!("{value:?} is not a valid model id")));
-        }
-        // A `provider:model` id is checked here rather than at run time: a
-        // typo, or a provider whose key is not set, should be said now and not
-        // discovered by a run that has already spent its browser session.
-        if !value.is_empty() {
-            if let Err(why) = crate::llm::parse_model_id(value).and_then(|engine| match engine {
-                crate::llm::Engine::Direct { .. } => crate::llm::for_model(value).map(|_| ()),
-                // Outreach is one call from the website; the Cursor CLI cannot
-                // answer it, so a Cursor id there would switch drafting off.
-                crate::llm::Engine::Cursor { .. } if stage == "outreach" => {
-                    Err(format!("{value} is a Cursor model; outreach needs a provider model (provider:model)"))
-                }
-                crate::llm::Engine::Cursor { .. } => Ok(()),
-            }) {
-                return Err(ApiError(StatusCode::BAD_REQUEST, why));
-            }
-            // And that the provider still has it. Names get retired, and a
-            // retired one saved here is a run that dies at its first call
-            // with "this model is no longer available" — which is worth one
-            // request now to avoid.
-            if let Ok((provider, model)) = crate::llm::for_model(value) {
-                if let Ok(available) = provider.list_models().await {
-                    if !available.is_empty() && !available.iter().any(|m| m == &model) {
-                        return Err(ApiError(
-                            StatusCode::BAD_REQUEST,
-                            format!("{} does not offer {model} any more — pick one from the list", provider.label()),
-                        ));
-                    }
-                }
-            }
-        }
-        store::set_setting(&state.db, key, value).await.map_err(internal)?;
+        check_stage_model(stage, value).await?;
+        store::set_setting(&state.db, &key, value).await.map_err(internal)?;
     }
     tracing::info!(operator = %who, "models updated");
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Whether runs search the web through the search API (`websearch.rs`), and
+/// whether there is a key to do it with. Never the key itself.
+async fn get_websearch(State(state): State<Admin>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    require(&state, &headers).await?;
+    use crate::websearch::Provider;
+    let raw = store::get_setting(&state.db, crate::websearch::SETTING).await.map_err(internal)?;
+    let chosen = Provider::from_id(store::get_setting(&state.db, crate::websearch::PROVIDER_SETTING).await.map_err(internal)?.as_deref());
+    Ok(Json(json!({
+        "enabled": crate::websearch::setting_is_on(raw.as_deref()),
+        "configured": chosen.has_key(),
+        "setting": chosen.key(),
+        "provider": chosen.id(),
+        // What a workspace is charged per 1,000 searches, whoever answers.
+        "charge_usd_per_1000": crate::websearch::parse_price(store::get_setting(&state.db, crate::websearch::CHARGE_SETTING).await.map_err(internal)?.as_deref()).unwrap_or(crate::websearch::DEFAULT_CHARGE_USD_PER_1000),
+        "providers": Provider::ALL.iter().map(|p| json!({
+            "id": p.id(),
+            "label": p.label(),
+            "configured": p.has_key(),
+            "setting": p.key(),
+            "usd_per_1000": p.fee_micros() as f64 / 1000.0,
+            "results": p.per_page(),
+        })).collect::<Vec<_>>(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct WebSearchReq {
+    enabled: bool,
+    /// Which provider answers; left out, the one already chosen stays.
+    #[serde(default)]
+    provider: Option<String>,
+    /// What a workspace is charged per 1,000 searches; left out, unchanged.
+    #[serde(default)]
+    charge_usd_per_1000: Option<f64>,
+}
+
+/// The Jev layer's price: what a workspace with the module is charged per
+/// million tokens Jev reads. Whether there is a key, and what it costs us.
+async fn get_jev(State(state): State<Admin>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    require(&state, &headers).await?;
+    let set = crate::jev::parse_price(store::get_setting(&state.db, crate::jev::CHARGE_SETTING).await.map_err(internal)?.as_deref());
+    Ok(Json(json!({
+        "configured": crate::jev::configured(),
+        "setting": crate::jev::KEY,
+        "cost_usd_per_mtoken": crate::jev::cost_usd_per_mtoken(),
+        // Not set = passed through at cost.
+        "charge_usd_per_mtoken": set.unwrap_or_else(crate::jev::cost_usd_per_mtoken),
+        "at_cost": set.is_none(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct JevReq {
+    /// `null` = at cost, whatever that comes to be; 0 = free to the workspace.
+    charge_usd_per_mtoken: Option<f64>,
+}
+
+/// From the next run of a workspace with the layer, like the models.
+async fn put_jev(State(state): State<Admin>, headers: HeaderMap, Json(body): Json<JevReq>) -> Result<Json<Value>, ApiError> {
+    let who = require(&state, &headers).await?;
+    let stored = match body.charge_usd_per_mtoken {
+        None => String::new(),
+        Some(v) => crate::jev::parse_price(Some(&v.to_string())).ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "a price from 0 to 100".into()))?.to_string(),
+    };
+    store::set_setting(&state.db, crate::jev::CHARGE_SETTING, &stored).await.map_err(internal)?;
+    tracing::info!(operator = %who, price = %stored, "jev price set");
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// The switch. Like the models, read once by each run as it starts, so a
+/// change applies to runs started from then on — which is what lets the same
+/// plan be run both ways and compared.
+async fn put_websearch(State(state): State<Admin>, headers: HeaderMap, Json(body): Json<WebSearchReq>) -> Result<Json<Value>, ApiError> {
+    let who = require(&state, &headers).await?;
+    use crate::websearch::Provider;
+    let chosen = match body.provider.as_deref().map(str::trim) {
+        Some(id) => Provider::ALL.into_iter().find(|p| p.id() == id).ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "no such search provider".into()))?,
+        None => Provider::from_id(store::get_setting(&state.db, crate::websearch::PROVIDER_SETTING).await.map_err(internal)?.as_deref()),
+    };
+    // A provider with no key cannot be switched on, and choosing one while
+    // the switch is on would leave every new run with no search at all.
+    if body.enabled && !chosen.has_key() {
+        return Err(ApiError(StatusCode::BAD_REQUEST, format!("set {} first", chosen.key())));
+    }
+    if let Some(price) = body.charge_usd_per_1000 {
+        let price = crate::websearch::parse_price(Some(&price.to_string())).ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "a price from 0 to 1000".into()))?;
+        store::set_setting(&state.db, crate::websearch::CHARGE_SETTING, &price.to_string()).await.map_err(internal)?;
+    }
+    store::set_setting(&state.db, crate::websearch::PROVIDER_SETTING, chosen.id()).await.map_err(internal)?;
+    store::set_setting(&state.db, crate::websearch::SETTING, if body.enabled { "on" } else { "off" }).await.map_err(internal)?;
+    tracing::info!(operator = %who, enabled = body.enabled, provider = chosen.id(), "web search switched");
+    Ok(Json(json!({ "ok": true, "enabled": body.enabled, "provider": chosen.id() })))
+}
+
+// ---- alerts: a Slack webhook per event (`alerts.rs`) ------------------------------
+
+async fn get_alerts(State(state): State<Admin>, headers: HeaderMap) -> Result<Json<Value>, ApiError> {
+    require(&state, &headers).await?;
+    let mut out = Vec::new();
+    for (id, label, when) in crate::alerts::EVENTS {
+        let sealed = store::get_setting(&state.db, &crate::alerts::setting(id)).await.map_err(internal)?.unwrap_or_default();
+        let error = store::get_setting(&state.db, &format!("alert_error_{id}")).await.map_err(internal)?.unwrap_or_default();
+        // Only ever a hint of the webhook: it is a credential to post with.
+        out.push(json!({ "id": id, "label": label, "when": when, "set": !sealed.is_empty(), "hint": crate::slack::hint(&sealed), "error": error }));
+    }
+    Ok(Json(json!({ "alerts": out })))
+}
+
+#[derive(Deserialize)]
+struct AlertReq {
+    #[serde(default)]
+    webhook: String,
+}
+
+/// Set an event's webhook; empty turns the alert off.
+async fn put_alert(State(state): State<Admin>, headers: HeaderMap, Path(event): Path<String>, Json(body): Json<AlertReq>) -> Result<Json<Value>, ApiError> {
+    let who = require(&state, &headers).await?;
+    if !crate::alerts::known(&event) {
+        return Err(ApiError(StatusCode::NOT_FOUND, "no such alert".into()));
+    }
+    let sealed = if body.webhook.trim().is_empty() {
+        String::new()
+    } else {
+        let url = crate::slack::validate_webhook(&body.webhook).map_err(|e| ApiError(StatusCode::BAD_REQUEST, e.into()))?;
+        crate::slack::seal_webhook(&url).ok_or_else(|| ApiError(StatusCode::INTERNAL_SERVER_ERROR, "this server has no key to seal a webhook with (HUNTWELL_API_SIGNING_KEY or HUNTWELL_SESSION_SECRET)".into()))?
+    };
+    store::set_setting(&state.db, &crate::alerts::setting(&event), &sealed).await.map_err(internal)?;
+    store::set_setting(&state.db, &format!("alert_error_{event}"), "").await.map_err(internal)?;
+    tracing::info!(operator = %who, event = %event, on = !sealed.is_empty(), "alert webhook changed");
+    Ok(Json(json!({ "ok": true, "set": !sealed.is_empty(), "hint": crate::slack::hint(&sealed) })))
+}
+
+/// Post a sample to the saved webhook, now, so a wrong channel is seen here.
+async fn test_alert(State(state): State<Admin>, headers: HeaderMap, Path(event): Path<String>) -> Result<Json<Value>, ApiError> {
+    require(&state, &headers).await?;
+    let Some((_, label, _)) = crate::alerts::EVENTS.iter().find(|(id, _, _)| *id == event) else {
+        return Err(ApiError(StatusCode::NOT_FOUND, "no such alert".into()));
+    };
+    let sealed = store::get_setting(&state.db, &crate::alerts::setting(&event)).await.map_err(internal)?.unwrap_or_default();
+    let url = crate::slack::open_webhook(&sealed).ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "save a webhook first".into()))?;
+    let text = format!(":white_check_mark: *Huntwell alerts:* \"{label}\" will be posted here.");
+    match crate::slack::send(&url, &crate::alerts::body(&text)).await {
+        Ok(()) => Ok(Json(json!({ "ok": true }))),
+        Err(crate::slack::SendError::Retry(why, _)) | Err(crate::slack::SendError::Permanent(why)) => Err(ApiError(StatusCode::BAD_GATEWAY, why)),
+    }
 }
 
 /// The models this installation's Cursor account can actually use.
@@ -919,7 +1136,12 @@ async fn available_models(State(state): State<Admin>, headers: HeaderMap) -> Res
         let label = m.get("label").and_then(Value::as_str).unwrap_or(&id).to_string();
         out.push(json!({ "id": id, "label": label, "group": "Cursor", "direct": false }));
     }
-    Ok(Json(json!({ "models": out, "providers": crate::llm::status() })))
+    // The kinds of plan a model can be chosen for, and the stages each has.
+    let plan_types: Vec<Value> = crate::agent::PLAN_TYPES
+        .iter()
+        .map(|(id, name)| json!({ "id": id, "name": name, "stages": crate::agent::typed_stages(id) }))
+        .collect();
+    Ok(Json(json!({ "models": out, "providers": crate::llm::status(), "plan_types": plan_types })))
 }
 
 /// What a new account may build, installation-wide.
@@ -1355,6 +1577,35 @@ struct InviteReq {
     email: String,
     #[serde(default)]
     name: String,
+    /// Free credit to add once they have signed up; 0 = none.
+    #[serde(default)]
+    credit_usd: f64,
+}
+
+/// Dollars of promised sign-up credit as micros: nothing, or up to $1,000.
+fn signup_credit_micros(usd: f64) -> Result<i64, ApiError> {
+    if !usd.is_finite() || usd < 0.0 || usd > 1_000.0 {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "sign-up credit is between $0 and $1,000".into()));
+    }
+    Ok((usd * 100.0).round() as i64 * 10_000)
+}
+
+#[derive(Deserialize)]
+struct SignupCreditReq {
+    usd: f64,
+}
+
+/// Promise, change or (with 0) withdraw the credit an invited person gets a
+/// minute after their account is verified. Not once it has been granted.
+async fn put_signup_credit(State(state): State<Admin>, headers: HeaderMap, Path(id): Path<i64>, Json(req): Json<SignupCreditReq>) -> Result<Json<Value>, ApiError> {
+    let who = require(&state, &headers).await?;
+    let micros = signup_credit_micros(req.usd)?;
+    store::get_waitlist(&state.db, id).await.map_err(internal)?.ok_or(ApiError(StatusCode::NOT_FOUND, "no such request".into()))?;
+    if !store::set_signup_credit(&state.db, id, micros).await.map_err(internal)? {
+        return Err(ApiError(StatusCode::CONFLICT, "their sign-up credit was already added; use Credits on their account to add more".into()));
+    }
+    tracing::warn!(operator = %who, waitlist = id, usd = micros as f64 / 1e6, "sign-up credit set");
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// Issue a fresh invitation to `email` — replacing any earlier link — and
@@ -1394,7 +1645,14 @@ async fn send_signup_invite(state: &Admin, who: &str, email: &str, name: &str) -
 
 async fn invite_signup(State(state): State<Admin>, headers: HeaderMap, Json(req): Json<InviteReq>) -> Result<Json<Value>, ApiError> {
     let who = require(&state, &headers).await?;
-    send_signup_invite(&state, &who, &req.email, &req.name).await
+    let micros = signup_credit_micros(req.credit_usd)?;
+    let sent = send_signup_invite(&state, &who, &req.email, &req.name).await?;
+    if micros > 0 {
+        if let Some(id) = sent.0["row"]["waitlist_id"].as_i64() {
+            store::set_signup_credit(&state.db, id, micros).await.map_err(internal)?;
+        }
+    }
+    Ok(sent)
 }
 
 /// Approve someone off the waitlist — or resend an invitation, which is the
@@ -1435,12 +1693,36 @@ async fn delete_waitlist(State(state): State<Admin>, headers: HeaderMap, Path(id
         tracing::warn!(operator = %who, waitlist = id, email = %row.email, "waitlist request deleted");
         return Ok(Json(json!({ "ok": true, "account_deleted": false })));
     };
-    match store::purge_account(&state.db, account_id).await.map_err(internal)? {
-        store::Purge::NotFound => {
+    match purge(&state, &who, account_id).await? {
+        Some(done) => Ok(Json(done)),
+        None => {
             // The account went some other way; the request is all that is left.
             store::delete_waitlist(&state.db, id).await.map_err(internal)?;
             Ok(Json(json!({ "ok": true, "account_deleted": false })))
         }
+    }
+}
+
+/// Delete an account from the accounts table, for someone who never came
+/// through the waitlist (an early account, a teammate's invitation). The same
+/// delete, behind the same typed address.
+async fn delete_account(State(state): State<Admin>, headers: HeaderMap, Path(id): Path<i64>, Json(req): Json<DeleteReq>) -> Result<Json<Value>, ApiError> {
+    let who = require(&state, &headers).await?;
+    let acc = store::get_account(&state.db, id).await.map_err(internal)?.ok_or(ApiError(StatusCode::NOT_FOUND, "no such account".into()))?;
+    if !req.confirm.trim().eq_ignore_ascii_case(acc.email.trim()) {
+        return Err(ApiError(StatusCode::BAD_REQUEST, "type the email address exactly to confirm".into()));
+    }
+    match purge(&state, &who, id).await? {
+        Some(done) => Ok(Json(done)),
+        None => Err(ApiError(StatusCode::NOT_FOUND, "no such account".into())),
+    }
+}
+
+/// An account and everything in it, then its stored files and its sign-in.
+/// `None` when there was no such account.
+async fn purge(state: &Admin, who: &str, account_id: i64) -> Result<Option<Value>, ApiError> {
+    match store::purge_account(&state.db, account_id).await.map_err(internal)? {
+        store::Purge::NotFound => Ok(None),
         store::Purge::Busy(n) => Err(ApiError(
             StatusCode::CONFLICT,
             format!("they have {n} run(s) queued or running — cancel those (or wait for them to finish), then delete"),
@@ -1463,7 +1745,7 @@ async fn delete_waitlist(State(state): State<Admin>, headers: HeaderMap, Path(id
                 }
             };
             tracing::warn!(operator = %who, account_id, email = %email, plans, files = object_keys.len(), "account deleted with all its data");
-            Ok(Json(json!({
+            Ok(Some(json!({
                 "ok": true,
                 "account_deleted": true,
                 "plans": plans,
@@ -1614,12 +1896,238 @@ fn execution_money(r: &store::AdminExecutionRow) -> Value {
     v
 }
 
+#[derive(Deserialize)]
+struct DebugQuery {
+    #[serde(default)]
+    q: String,
+}
+
+/// Runs to pick from in the plan debugger: the newest, or the ones a search
+/// names (a run number, a plan number, or words from a plan's name or a
+/// workspace's email).
+async fn debug_runs(State(state): State<Admin>, headers: HeaderMap, Query(q): Query<DebugQuery>) -> Result<Json<Value>, ApiError> {
+    require(&state, &headers).await?;
+    Ok(Json(json!({ "runs": store::debug_runs(&state.db, &q.q, 100).await.map_err(internal)? })))
+}
+
+/// Everything about how one run went, as one document: the run, the plan as
+/// it is configured, the settings in force, a reading of the log
+/// (`debug::digest`), what was kept and turned away, and the log itself. It is
+/// what the debugger shows and what its Export button saves.
+///
+/// Unscoped by account, like the log viewer: this is the operator's view. It
+/// holds a customer's prompts and the people a run found, so the file is
+/// handled like any other customer data. No secret is in it: keys and the
+/// Slack webhook are not part of a plan's configuration as read here.
+async fn debug_run(State(state): State<Admin>, headers: HeaderMap, Path(id): Path<i64>) -> Result<Json<Value>, ApiError> {
+    require(&state, &headers).await?;
+    let Some(mut bundle) = store::debug_bundle(&state.db, id).await.map_err(internal)? else {
+        return Err(crate::web::not_found("no such run"));
+    };
+    let account_id = bundle["run"]["account_id"].as_i64().unwrap_or(0);
+    let plan_id = bundle["run"]["plan_id"].as_i64().unwrap_or(0);
+    let plan = store::get_plan(&state.db, account_id, plan_id).await.map_err(internal)?;
+    let lines = store::list_execution_logs(&state.db, id, 0, 20_000).await.map_err(internal)?;
+    let text: Vec<String> = lines.iter().map(|l| l.line.clone()).collect();
+    let search_setting = store::get_setting(&state.db, crate::websearch::SETTING).await.map_err(internal)?;
+    // The provider chosen now: a run started before a change used the other
+    // (its trail says which: a Google results address is Serper's).
+    let search_provider = crate::websearch::Provider::from_id(store::get_setting(&state.db, crate::websearch::PROVIDER_SETTING).await.map_err(internal)?.as_deref());
+    bundle["exported_at"] = json!(chrono::Utc::now());
+    bundle["settings"] = json!({
+        "stage_models": store::stage_models(&state.db).await,
+        "web_search_switch": crate::websearch::setting_is_on(search_setting.as_deref()),
+        "web_search_provider": search_provider.id(),
+        "web_search_key_set": search_provider.has_key(),
+        "web_search_usd_per_1000": search_provider.fee_micros() as f64 / 1000.0,
+        "sell_usd_per_mtoken": store::effective_sell_rate(bundle["workspace"]["sell_usd_per_mtoken"].as_f64()),
+    });
+    bundle["must_haves"] = json!(plan.as_ref().map(|p| json!({
+        "stored": p.require_contact,
+        "ticked": crate::require::parse(&p.require_contact),
+        "collects": crate::require::collects(p),
+        "any_of": crate::require::any_of(&p.require_contact),
+        "personal_email_only": crate::require::personal_only_plan(p),
+        "one_result_per_person": crate::require::per_person(p),
+    })));
+    bundle["plan"] = json!(plan);
+    let digest = super::debug::digest(&text);
+    // The same measures for this plan's latest runs, so one run can be held
+    // against the others: what changed, and whether it helped.
+    let mut plan_runs: Vec<Value> = Vec::new();
+    for mut other in store::debug_plan_runs(&state.db, plan_id, 12).await.map_err(internal)? {
+        let other_id = other["execution_id"].as_i64().unwrap_or(0);
+        let counts = if other_id == id {
+            digest["counts"].clone()
+        } else {
+            let log = store::list_execution_logs(&state.db, other_id, 0, 20_000).await.map_err(internal)?;
+            super::debug::digest(&log.into_iter().map(|l| l.line).collect::<Vec<_>>())["counts"].clone()
+        };
+        for key in ["agent_calls", "tool_calls", "searches", "pages_opened", "lookups", "problems"] {
+            other[key] = counts[key].clone();
+        }
+        plan_runs.push(other);
+    }
+    bundle["plan_runs"] = json!(plan_runs);
+    bundle["digest"] = digest;
+    bundle["log"] = json!(lines.iter().map(|l| json!({ "seq": l.seq, "ts": l.ts, "stream": l.stream, "line": l.line })).collect::<Vec<_>>());
+    Ok(Json(bundle))
+}
+
 /// Everything one run printed, for the admin's log viewer.
 ///
 /// Unscoped by account on purpose — this is the operator's view, and the
 /// question it answers is "why did that run fail", which is usually somebody
 /// else's run. The same lines a customer sees on their run page, plus the
 /// stderr ones their page filters out, which is where the reason usually is.
+/// Every workspace's plans, for the Logs page: which there are, whose, and
+/// how each one's last run went. Starting one is `run_plan`.
+async fn admin_plans(State(state): State<Admin>, headers: HeaderMap, Query(q): Query<DebugQuery>) -> Result<Json<Value>, ApiError> {
+    require(&state, &headers).await?;
+    Ok(Json(json!({ "plans": store::admin_plans(&state.db, &q.q, 200).await.map_err(internal)? })))
+}
+
+/// One plan as the operator works on it: whose it is, what it requires of a
+/// result (and what it could), and its run in progress or its last.
+async fn admin_plan(State(state): State<Admin>, headers: HeaderMap, Path(id): Path<i64>) -> Result<Json<Value>, ApiError> {
+    require(&state, &headers).await?;
+    let mut row = store::admin_plans(&state.db, &id.to_string(), 500)
+        .await
+        .map_err(internal)?
+        .into_iter()
+        .find(|p| p["plan_id"].as_i64() == Some(id))
+        .ok_or_else(|| crate::web::not_found("no such plan"))?;
+    let account_id = row["account_id"].as_i64().unwrap_or(0);
+    let plan = store::get_plan(&state.db, account_id, id).await.map_err(internal)?.ok_or_else(|| crate::web::not_found("no such plan"))?;
+    row["brief"] = json!(plan.description);
+    row["settings"] = json!({
+        "target": plan.target_prospects, "effort": store::normalize_effort(&plan.effort), "iterations": plan.iterations,
+        "schedule_enabled": plan.schedule_enabled, "scrape_prompt": plan.scrape_prompt, "enrich_prompt": plan.enrich_prompt,
+    });
+    row["ready"] = json!(store::plan_ready(&plan).is_ok());
+    row["must_haves"] = json!({
+        "stored": plan.require_contact,
+        "any_of": crate::require::any_of(&plan.require_contact),
+        "ticked": crate::require::parse(&plan.require_contact),
+        "collects": crate::require::collects(&plan),
+    });
+    Ok(Json(row))
+}
+
+/// What an operator may change on a workspace's plan. Anything absent stays
+/// as it is.
+#[derive(Deserialize)]
+struct AdminPlanBody {
+    #[serde(default)]
+    target: Option<i64>,
+    #[serde(default)]
+    effort: Option<String>,
+    #[serde(default)]
+    iterations: Option<i64>,
+    #[serde(default)]
+    schedule_enabled: Option<bool>,
+    #[serde(default)]
+    scrape_prompt: Option<String>,
+    #[serde(default)]
+    enrich_prompt: Option<String>,
+}
+
+/// Prompts an operator writes are held to the same size a draft's are.
+const ADMIN_PROMPT_MAX: usize = 24 * 1024;
+
+/// Change a workspace's plan for them: how many results it aims for, how hard
+/// it looks, how many rounds, whether its schedule is on, and the search and
+/// lookup prompts themselves (where an inefficient plan usually goes wrong: a
+/// step that sends every lookup to a site that will not load). Held to the
+/// plan's own validation (`web::api::validate_plan`); applies from its next
+/// run. An edited search prompt is a new plan shape, so candidates saved under
+/// the old one are not carried over (`pipeline::plan_shape`).
+async fn put_admin_plan(State(state): State<Admin>, headers: HeaderMap, Path(id): Path<i64>, Json(b): Json<AdminPlanBody>) -> Result<Json<Value>, ApiError> {
+    let who = require(&state, &headers).await?;
+    let account_id = store::plan_owner(&state.db, id).await.map_err(internal)?.ok_or_else(|| crate::web::not_found("no such plan"))?;
+    let mut sc = store::get_plan(&state.db, account_id, id).await.map_err(internal)?.ok_or_else(|| crate::web::not_found("no such plan"))?;
+    let mut changed: Vec<&str> = Vec::new();
+    if let Some(t) = b.target.map(|t| t.clamp(0, 500) as i32).filter(|t| *t != sc.target_prospects) {
+        sc.target_prospects = t;
+        changed.push("target");
+    }
+    // Effort sets the rounds too, so it goes first and only when it changes:
+    // rounds given with it are the operator's and win.
+    if let Some(e) = b.effort.filter(|e| store::normalize_effort(e) != store::normalize_effort(&sc.effort)) {
+        crate::web::api::apply_effort_public(&mut sc, &e);
+        changed.push("effort");
+    }
+    if let Some(n) = b.iterations.map(|n| n.clamp(1, 20)).filter(|n| *n != sc.iterations as i64) {
+        sc.iterations = n as _;
+        changed.push("rounds");
+    }
+    if let Some(on) = b.schedule_enabled.filter(|on| *on != sc.schedule_enabled) {
+        sc.schedule_enabled = on;
+        changed.push("schedule");
+    }
+    for (given, held, name) in [(b.scrape_prompt, &mut sc.scrape_prompt, "search prompt"), (b.enrich_prompt, &mut sc.enrich_prompt, "lookup prompt")] {
+        if let Some(text) = given {
+            if text.len() > ADMIN_PROMPT_MAX {
+                return Err(ApiError(StatusCode::BAD_REQUEST, format!("the {name} is over {} KB", ADMIN_PROMPT_MAX / 1024)));
+            }
+            if text != *held {
+                *held = text;
+                changed.push(name);
+            }
+        }
+    }
+    crate::web::api::validate_plan(&mut sc)?;
+    store::save_plan(&state.db, account_id, &sc).await.map_err(internal)?;
+    store::refresh_schedule(&state.db, id).await.map_err(internal)?;
+    tracing::info!(operator = %who, plan = id, account = account_id, "plan edited by an operator: {}", changed.join(", "));
+    Ok(Json(json!({ "ok": true, "changed": changed })))
+}
+
+#[derive(Deserialize)]
+struct PlanRequireBody {
+    #[serde(default)]
+    require: Vec<String>,
+}
+
+/// Change what a workspace's plan requires of a result, for them: the same
+/// choice they have on the plan's Edit tab (`require::normalize`), made by an
+/// operator helping with a plan that keeps nobody. It applies from the plan's
+/// next run, and people turned away under the old choice are looked at again.
+async fn put_plan_require(State(state): State<Admin>, headers: HeaderMap, Path(id): Path<i64>, Json(b): Json<PlanRequireBody>) -> Result<Json<Value>, ApiError> {
+    let who = require(&state, &headers).await?;
+    let account_id = store::plan_owner(&state.db, id).await.map_err(internal)?.ok_or_else(|| crate::web::not_found("no such plan"))?;
+    let raw = crate::require::normalize(&b.require);
+    store::set_require_contact(&state.db, account_id, id, &raw).await.map_err(internal)?;
+    tracing::info!(operator = %who, plan = id, account = account_id, "plan must-haves set by an operator: {raw}");
+    Ok(Json(json!({ "ok": true, "stored": raw })))
+}
+
+/// Start a workspace's plan for them. Queued like any run of theirs (and
+/// billed to them, under the same card and credit rules); whatever places
+/// queued runs here picks it up. It shows as started by Huntwell support.
+async fn run_plan(State(state): State<Admin>, headers: HeaderMap, Path(id): Path<i64>) -> Result<Json<Value>, ApiError> {
+    let who = require(&state, &headers).await?;
+    let account_id = store::plan_owner(&state.db, id).await.map_err(internal)?.ok_or_else(|| crate::web::not_found("no such plan"))?;
+    let plan = store::get_plan(&state.db, account_id, id).await.map_err(internal)?.ok_or_else(|| crate::web::not_found("no such plan"))?;
+    let args = crate::pipeline::RunArgs { target: (plan.target_prospects > 0).then_some(plan.target_prospects as i64), ..Default::default() };
+    let execution_id = crate::web::runner::queue(&state.db, account_id, id, "support", args)
+        .await
+        .map_err(|e| ApiError(StatusCode::CONFLICT, format!("{e:#}")))?;
+    let _ = store::append_execution_log(&state.db, execution_id, "stdout", "queued — waiting for a slot").await;
+    tracing::info!(operator = %who, plan = id, account = account_id, execution = execution_id, "plan started by an operator");
+    Ok(Json(json!({ "ok": true, "execution_id": execution_id })))
+}
+
+/// Stop a customer's run without it reading as a failure: the run ends itself
+/// as succeeded with what it found (`pipeline::watch_for_stop`).
+async fn stop_execution(State(state): State<Admin>, headers: HeaderMap, Path(id): Path<i64>) -> Result<Json<Value>, ApiError> {
+    let who = require(&state, &headers).await?;
+    let did = store::request_execution_stop(&state.db, id).await.map_err(internal)?.ok_or(ApiError(StatusCode::CONFLICT, "that run is not queued or running".into()))?;
+    let _ = store::append_execution_log(&state.db, id, "stdout", "[stop] asked to stop").await;
+    tracing::info!(operator = %who, execution = id, "run stopped by an operator ({did})");
+    Ok(Json(json!({ "ok": true, "state": did })))
+}
+
 async fn execution_log(State(state): State<Admin>, headers: HeaderMap, Path(id): Path<i64>) -> Result<Json<Value>, ApiError> {
     require(&state, &headers).await?;
     let run = store::recent_executions_admin(&state.db, None, None, 500)

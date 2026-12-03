@@ -2,6 +2,10 @@ import React, { useEffect, useState } from 'react'
 import { ago, api, Member, Team as TeamT } from '../api'
 import { useAuth } from '../auth'
 import { Field, Modal, useToast } from './ui'
+import { Picker } from './Picker'
+import { SkeletonFields, SkeletonRows, useLoadView } from './Skeleton'
+
+const ROLES = [{ value: 'member', label: 'No — member' }, { value: 'admin', label: 'Yes — admin' }]
 
 /**
  * Who you work with — a section of Settings, since it is about the account
@@ -48,6 +52,7 @@ export function TeamSection() {
   const [busy, setBusy] = useState(false)
   const [emailed, setEmailed] = useState(false)
   const [link, setLink] = useState('')
+  const [sentTo, setSentTo] = useState('')
   // The workspace's own name, like a Slack workspace: what everyone in it sees
   // in the switcher and what its invitations are sent in the name of.
   const [wsName, setWsName] = useState('')
@@ -91,11 +96,13 @@ export function TeamSection() {
     try {
       const r = await api.post<{ invite: { token: string }; emailed: boolean }>('/api/team/invite', { email: email.trim(), role })
       setLink(inviteLink(r.invite.token))
+      setSentTo(email.trim())
       setEmailed(!!r.emailed)
+      toast(r.emailed ? `Invite sent to ${email.trim()}` : `Invite ready for ${email.trim()}. Copy the link to send it`)
       setEmail('')
       load()
     } catch (e: any) {
-      toast(e.message || 'Could not create that invitation', true)
+      toast(e.message || 'Could not send that invitation', true)
     } finally {
       setBusy(false)
     }
@@ -106,7 +113,7 @@ export function TeamSection() {
       await navigator.clipboard.writeText(text)
       toast('Invite link copied')
     } catch {
-      toast('Copy failed — select the link and copy it', true)
+      toast('Copy failed. Try again', true)
     }
   }
 
@@ -161,16 +168,31 @@ export function TeamSection() {
     }
   }
 
+  // Until the team is here the section is its skeleton, so the page's other
+  // cards do not sit at the top and then jump down when it arrives.
+  const view = useLoadView(team !== null)
+  if (team === null || view !== 'ready') {
+    if (view !== 'skeleton') return null
+    return (
+      <>
+        <div className="card">
+          <h3 style={{ marginTop: 0 }}>Workspace</h3>
+          <SkeletonFields fields={2} />
+        </div>
+        <div className="card">
+          <h3 style={{ marginTop: 0 }}>Team</h3>
+          <SkeletonRows rows={3} head={false} />
+        </div>
+      </>
+    )
+  }
+
   return (
     <>
       {team?.can_invite && (
         <div className="card">
           <h3 style={{ marginTop: 0 }}>Workspace</h3>
-          <p className="muted" style={{ margin: '0 0 0.9rem' }}>
-            A workspace holds the search plans and everything they find. Everyone you invite works in it with you.
-            {!me?.own_workspace && ' You were invited to this one.'}
-          </p>
-          <Field label="Workspace name" hint="What everyone here sees, and what invitations are sent in the name of.">
+          <Field label="Workspace name">
             <div className="row" style={{ gap: '0.5rem', flexWrap: 'nowrap' }}>
               <input value={wsName} onChange={(e) => setWsName(e.target.value)} placeholder={team?.workspace} style={{ flex: 1, minWidth: 0 }} />
               <button className="btn" onClick={rename} disabled={renaming || wsName.trim() === team?.workspace}>
@@ -185,26 +207,33 @@ export function TeamSection() {
               <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="teammate@company.com" style={{ width: 260 }} />
             </Field>
             <Field label="Can they invite others?">
-              <select value={role} onChange={(e) => setRole(e.target.value)} style={{ width: 170 }}>
-                <option value="member">No — member</option>
-                <option value="admin">Yes — admin</option>
-              </select>
+              <div style={{ width: 170 }}>
+                <Picker value={role} onChange={setRole} options={ROLES} />
+              </div>
             </Field>
             <button className="btn primary" type="submit" disabled={busy || !email.trim()}>
-              Create invite link
+              Send invite
             </button>
           </form>
           {link && (
-            <div className="notice" style={{ marginTop: '0.8rem' }}>
-              {emailed
-                ? 'Sent. They can also use this link — it works once, expires in 14 days, and only for the address it was made for.'
-                : 'Send them this link — it works once, expires in 14 days, and only for the address it was made for.'}
-              <div className="row" style={{ gap: '0.5rem', marginTop: '0.5rem', flexWrap: 'nowrap' }}>
-                <input readOnly value={link} onFocus={(e) => e.currentTarget.select()} style={{ flex: 1, minWidth: 0 }} />
-                <button className="btn" onClick={() => copy(link)}>
-                  Copy
-                </button>
+            <div className="invited" role="status" key={link}>
+              <span className="invited-confetti" aria-hidden>
+                {Array.from({ length: 14 }, (_, n) => (
+                  <i key={n} style={{ '--n': n } as React.CSSProperties} />
+                ))}
+              </span>
+              <span className="invited-check" aria-hidden>
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M5 12.5l4.5 4.5L19 7.5" />
+                </svg>
+              </span>
+              <div className="invited-text">
+                <b>{emailed ? `Invitation sent to ${sentTo}` : `Invitation ready for ${sentTo}`}</b>
+                <span>{emailed ? 'The link works once and expires in 14 days.' : 'Copy the link and send it to them. It works once and expires in 14 days.'}</span>
               </div>
+              <button className="btn" onClick={() => copy(link)}>
+                Copy link
+              </button>
             </div>
           )}
         </div>
@@ -212,7 +241,6 @@ export function TeamSection() {
 
       <div className="card">
         <h3 style={{ marginTop: 0 }}>Team</h3>
-        {team?.can_invite && <p className="muted" style={{ margin: '0 0 0.8rem' }}>Click a teammate to set what they can do — plans, credits, API keys, or read-only.</p>}
         <div className="members">
           {team?.members.map((m) => {
             const editable = !!(team?.can_invite && !m.owner && m.account_id !== me?.account_id)
@@ -302,10 +330,9 @@ export function TeamSection() {
             What they may change in this workspace, and whether they can invite others.
           </p>
           <Field label="Can they invite others?">
-            <select value={draft.role} onChange={(e) => setDraft((d) => ({ ...d, role: e.target.value }))} style={{ width: 170 }}>
-              <option value="member">No — member</option>
-              <option value="admin">Yes — admin</option>
-            </select>
+            <div style={{ width: 170 }}>
+              <Picker value={draft.role} onChange={(v) => setDraft((d) => ({ ...d, role: v }))} options={ROLES} />
+            </div>
           </Field>
           <div className="perm-list">
             <label className="check">

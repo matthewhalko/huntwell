@@ -8,47 +8,123 @@
 </head>
 <body>
   <header class="top">
-    <a id="home" class="brand" href="#" title="Open Huntwell"><span class="grad-text spark" aria-hidden="true">✦</span><span>huntwell</span></a>
-    <span class="tag">for Chrome</span>
+    <a id="home" class="brand" href="#" title="Open Huntwell"><svg class="mark spark" viewBox="4 4 56 56" aria-hidden="true"><defs><linearGradient id="hwg1" x1="0" y1=".2" x2="1" y2=".8"><stop offset="0" stop-color="#36c5f0"/><stop offset=".38" stop-color="#2eb67d"/><stop offset=".66" stop-color="#ecb22e"/><stop offset="1" stop-color="#e01e5a"/></linearGradient></defs><circle cx="32" cy="32" r="5" fill="url(#hwg1)"/><circle cx="32" cy="32" r="13.5" fill="none" stroke="url(#hwg1)" stroke-width="5"/><path d="M55.18 25.79A24 24 0 1 1 38.21 8.82" fill="none" stroke="url(#hwg1)" stroke-width="5" stroke-linecap="round"/></svg><span>huntwell</span></a>
+    <button id="me" class="avatar" aria-label="Account" aria-haspopup="menu" aria-expanded="false" hidden></button>
+    <div id="me-menu" class="menu" role="menu" hidden>
+      <div id="who" class="who"></div>
+      <div id="where" class="muted sm"></div>
+      <button id="open-settings" class="btn sm wide" role="menuitem">Settings</button>
+      <button id="signout" class="btn sm wide" role="menuitem">Sign out</button>
+    </div>
   </header>
 
   <main>
     <!-- Signed out -->
     <section id="signin" hidden>
-      <h1>Send your outreach</h1>
-      <p class="sub">Huntwell opens each person's LinkedIn or Reddit, fills your message in, and points at Send. <b>You</b> press it.</p>
-      <label class="field">
-        <span>Your Huntwell</span>
+      <div class="hero"><svg class="mark" viewBox="4 4 56 56" aria-hidden="true"><defs><linearGradient id="hwg2" x1="0" y1=".2" x2="1" y2=".8"><stop offset="0" stop-color="#36c5f0"/><stop offset=".38" stop-color="#2eb67d"/><stop offset=".66" stop-color="#ecb22e"/><stop offset="1" stop-color="#e01e5a"/></linearGradient></defs><circle cx="32" cy="32" r="5" fill="url(#hwg2)"/><circle cx="32" cy="32" r="13.5" fill="none" stroke="url(#hwg2)" stroke-width="5"/><path d="M55.18 25.79A24 24 0 1 1 38.21 8.82" fill="none" stroke="url(#hwg2)" stroke-width="5" stroke-linecap="round"/></svg></div>
+      <h1>Connect Huntwell</h1>
+      <p class="sub">Your search plans and people, beside LinkedIn.</p>
+      <label id="server-field" class="field" hidden>
+        <span>Server (dev)</span>
         <input id="server" type="url" spellcheck="false" autocomplete="url" />
       </label>
-      <button id="signin-btn" class="btn primary wide">Sign in to Huntwell</button>
+      <button id="signin-btn" class="btn primary wide">Connect Huntwell</button>
       <p id="signin-error" class="error" hidden></p>
     </section>
 
     <!-- Signed in -->
     <section id="app" hidden>
-      <div id="account" class="account" hidden>
-        <div>
-          <div id="who" class="who"></div>
-          <div id="where" class="muted sm"></div>
-        </div>
-        <button id="signout" class="btn sm">Sign out</button>
+      <div class="tabs" role="tablist">
+        <button id="tab-ask" class="tab" role="tab">Assistant</button>
+        <button id="tab-plans" class="tab on" role="tab">Plans</button>
+        <button id="tab-people" class="tab" role="tab">People</button>
+        <button id="tab-queue" class="tab" role="tab">Queue <span id="queue-n" class="count" hidden></span></button>
       </div>
-      <div class="row between">
-        <h1>Queue</h1>
-        <button id="refresh" class="btn sm" title="Refresh">Refresh</button>
+      <div id="access" class="error" hidden>
+        <p>Huntwell for Chrome has lost its access to Huntwell and LinkedIn.</p>
+        <button id="access-allow" class="btn primary sm" type="button">Allow access</button>
       </div>
       <p id="app-error" class="error" hidden></p>
+      <div id="ask-view" hidden>
+        <div id="chat-empty" class="empty"><p><b>Ask about this page, or your people.</b></p></div>
+        <div id="chat" class="chat" aria-live="polite"></div>
+        <p id="ask-error" class="error" hidden></p>
+        <div class="askbox">
+          <textarea id="ask" rows="2" placeholder="What should I do?"></textarea>
+          <div class="row between">
+            <button id="ask-new" class="btn sm ghost">New chat</button>
+            <button id="ask-send" class="btn primary sm">Send</button>
+            <button id="ask-stop" class="btn sm" hidden>Stop</button>
+          </div>
+        </div>
+      </div>
+      <div id="settings-view" hidden>
+        <h1>Send email from</h1>
+        <div class="planrow sendas">
+          <input id="send-as" type="email" placeholder="you@company.com" spellcheck="false" autocomplete="email" />
+          <button id="send-as-save" class="btn">Save</button>
+        </div>
+        <p id="send-as-error" class="error" hidden></p>
+        <h1>LinkedIn</h1>
+        <div class="sites">
+          <label class="site"><input id="auto-find" type="checkbox" /><span class="site-name">Find the profile when a link is broken</span></label>
+        </div>
+        <h1>Assistant access</h1>
+        <div id="sites" class="sites"></div>
+        <div class="planrow">
+          <input id="site-new" type="text" placeholder="Add a site, e.g. example.com" spellcheck="false" />
+          <button id="site-add" class="btn">Add</button>
+        </div>
+        <p id="site-error" class="error" hidden></p>
+      </div>
+      <div id="plans-view">
+        <div id="plans" class="list" aria-live="polite"></div>
+        <div id="plans-empty" class="empty" hidden>
+          <p><b>No search plans yet.</b></p>
+          <button id="new-plan" class="btn sm">Open Huntwell</button>
+        </div>
+      </div>
+      <div id="people-view" hidden>
+        <div class="planrow">
+          <div id="plan" class="pick">
+            <button id="plan-btn" class="pick-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="Search plan">
+              <span id="plan-name" class="pick-name"></span><span id="plan-n" class="pick-n"></span><span class="chev" aria-hidden="true">▾</span>
+            </button>
+            <div id="plan-list" class="pick-list" role="listbox" hidden></div>
+          </div>
+          <button id="run" class="btn primary" hidden>Run</button>
+        </div>
+        <div class="planrow">
+          <input id="q" type="search" placeholder="Filter…" spellcheck="false" />
+          <button id="draft-all" class="btn" hidden>Draft all</button>
+        </div>
+        <div id="bulk" class="bulk" hidden>
+          <span id="bulk-text"></span>
+          <button id="bulk-go" class="btn primary sm">Draft them</button>
+          <button id="bulk-stop" class="btn sm">Cancel</button>
+        </div>
+        <div id="people" class="list" aria-live="polite"></div>
+        <button id="more" class="btn sm wide" hidden>Show more</button>
+        <div id="people-empty" class="empty" hidden><p><b>No one here yet.</b></p></div>
+        <div id="not-people" class="empty" hidden>
+          <p><b>This plan's results are read in Huntwell.</b></p>
+          <button id="open-plan" class="btn sm">Open plan</button>
+        </div>
+      </div>
+      <div id="queue-view" hidden>
+        <label class="check"><input id="auto-next" type="checkbox" /> Open the next person after I send</label>
       <div id="list" class="list" aria-live="polite"></div>
       <div id="empty" class="empty" hidden>
         <p><b>Nothing queued.</b></p>
-        <p class="muted sm">In Huntwell, open a draft under Outreach and choose <b>Queue for LinkedIn</b> or <b>Queue for Reddit</b>. It shows up here.</p>
+        <p class="muted sm">Draft a message to someone under <b>People</b>, or queue a draft in Huntwell's Outreach.</p>
         <button id="open-outreach" class="btn sm">Open Outreach</button>
+      </div>
       </div>
     </section>
   </main>
 
   <footer class="foot muted sm">Huntwell fills it in. You press Send — always.</footer>
   <script type="module" src="panel.js"></script>
+  <script type="module" src="assistant.js"></script>
 </body>
 </html>

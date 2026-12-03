@@ -528,6 +528,11 @@ pub async fn announce_credit(db: &store::Db, account_id: i64, usd_micros: i64, k
         .filter(|b| !b.is_empty())
         .map(|b| format!("{b}/app/usage"));
     let msg = crate::mail::credits_added(usd_micros as f64 / 1e6, balance, kind, note, link.as_deref());
+    // Money in is the operators' news too; a grant is their own doing.
+    if !matches!(kind, crate::mail::CreditKind::Grant) {
+        let auto = matches!(kind, crate::mail::CreditKind::AutoReload { .. });
+        crate::alerts::queue(db, "credit", crate::alerts::credit_text(&owner.display_name, &owner.email, usd_micros as f64 / 1e6, auto)).await;
+    }
     let kind = match kind {
         crate::mail::CreditKind::Grant => "credit_grant",
         crate::mail::CreditKind::Purchase => "credit_purchase",
@@ -776,6 +781,33 @@ async fn put_auto_reload(State(state): State<App>, AuthUser(acc): AuthUser, Json
         AUTO_RELOAD_WAKE.notify_one();
     }
     Ok(Json(json!({ "auto_reload": store::get_auto_reload(&state.db, acc.tenant()).await? })))
+}
+
+/// Credit promised with an invitation (admin → Users → Waitlist & invites),
+/// granted a minute after the person's account is verified. On the website
+/// because it is the process that is always running; safe on several, since a
+/// grant is once per waitlist row (`store::grant_signup_credit`).
+pub fn spawn_signup_credit(db: store::Db) {
+    tokio::spawn(async move {
+        loop {
+            match store::due_signup_credit(&db).await {
+                Ok(due) => {
+                    for (waitlist_id, account_id, micros, by) in due {
+                        match store::grant_signup_credit(&db, waitlist_id, account_id, micros, &by).await {
+                            Ok(true) => {
+                                tracing::info!(account_id, usd = micros as f64 / 1e6, "sign-up credit granted");
+                                announce_credit(&db, account_id, micros, crate::mail::CreditKind::Grant, store::SIGNUP_CREDIT_NOTE).await;
+                            }
+                            Ok(false) => {}
+                            Err(e) => tracing::warn!(account_id, "sign-up credit not granted: {e:#}"),
+                        }
+                    }
+                }
+                Err(e) => tracing::warn!("looking for sign-up credit due: {e:#}"),
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+        }
+    });
 }
 
 /// Start the loop. Nothing to do on a server that cannot charge a card.

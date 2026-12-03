@@ -9,6 +9,7 @@
 //! touches the product's `Account`s.
 
 mod api;
+mod debug;
 mod hosts;
 pub mod incus;
 pub mod incus_driver;

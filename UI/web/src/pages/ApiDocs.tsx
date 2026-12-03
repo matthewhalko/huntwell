@@ -302,7 +302,8 @@ export const ENDPOINTS: Endpoint[] = [
     blurb: 'Starts an execution and returns immediately with 202. Any number of plans can run at once; when every slot is busy the execution waits as `queued` and starts by itself when one frees up. Poll the execution (or its log) until it finishes. 402 means no card on file or no credits; 409 means the plan is still drafting or this plan is already running.',
     params: [
       ['target', 'Override how many results to aim for, just for this run.'],
-      ['max_tokens', 'The most billable tokens this run may spend. It stops there and keeps what it found, finishing as succeeded. Omit for no limit beyond your credits.'],
+      ['max_tokens', 'The most billable tokens this run may spend. It stops there and keeps what it found, finishing as succeeded. Omit it and the run stops at 5,000,000; `0` is no limit beyond your credits.'],
+      ['keep_going', '`true` to look every candidate up even when almost none are being kept. Without it a run stops early once its first lookups show that, and finishes as succeeded with `stopped_reason: "low_yield"`.'],
     ],
     exampleQuery: 'target=25&max_tokens=200000',
     response: `{ "id": 418, "status": "queued" }`,

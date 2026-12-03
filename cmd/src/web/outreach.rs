@@ -56,7 +56,7 @@ async fn profile(State(state): State<App>, AuthUser(acc): AuthUser) -> Result<Js
             .collect::<Vec<_>>(),
         // Whether drafting can work at all on this server, so the page can say
         // so instead of offering a button that fails.
-        "ready": draft::model(&state.db).await.is_some(),
+        "ready": draft::model(&state.db, acc.tenant()).await.is_some(),
     })))
 }
 
@@ -293,7 +293,7 @@ async fn paid_call_checks(state: &App, workspace: i64) -> Result<String, ApiErro
     if store::account_credit_micros(&state.db, workspace).await? <= 0 {
         return Err(ApiError(StatusCode::PAYMENT_REQUIRED, "no credits remaining — buy credits in Usage & billing to draft outreach".into()));
     }
-    draft::model(&state.db).await.ok_or_else(|| {
+    draft::model(&state.db, workspace).await.ok_or_else(|| {
         ApiError(StatusCode::SERVICE_UNAVAILABLE, "outreach drafting isn't set up on this server yet".into())
     })
 }
@@ -345,7 +345,8 @@ pub(crate) async fn draft_new(state: &App, w: &Writer, b: CreateBody) -> Result<
             let a = store::get_artifact(&state.db, w.workspace, id).await?.ok_or_else(|| not_found("result not found"))?;
             let plan = store::get_plan(&state.db, w.workspace, a.plan_id).await?.ok_or_else(|| not_found("result not found"))?;
             let cols = crate::artifact::output_columns(&crate::artifact::parse_schema(&plan.fields_schema_json));
-            let to = draft::recipient_from_record(&a.title, &a.fields, &cols);
+            let mut to = draft::recipient_from_record(&a.title, &a.fields, &cols);
+            to.linkedin = draft::record_linkedin(&a, &cols).unwrap_or_default();
             record_plan = Some(a.plan_id);
             artifact_id = Some(a.artifact_id);
             (None, to)
@@ -358,7 +359,7 @@ pub(crate) async fn draft_new(state: &App, w: &Writer, b: CreateBody) -> Result<
                 title: p.title.clone(),
                 company: p.company.clone(),
                 notes: p.notes.clone(),
-                linkedin: draft::linkedin_url(&p.linkedin).unwrap_or_default(),
+                linkedin: draft::prospect_linkedin(&p).unwrap_or_default(),
             };
             (Some(p), to)
         }

@@ -167,6 +167,11 @@ fn classify(url: &str) -> Option<Hit> {
     }))
 }
 
+/// Whether `url` is a search engine's results page.
+pub fn is_search(url: &str) -> bool {
+    matches!(classify(url), Some(Hit::Search(_)))
+}
+
 fn is_search_host(host: &str) -> bool {
     SEARCH_HOSTS.iter().any(|h| host_matches(h, host))
 }
