@@ -300,13 +300,28 @@ pub async fn search(query: &str, page: i64) -> Result<Vec<Hit>> {
         bail!("web_search needs a query");
     }
     let p = provider();
-    let key = crate::config::get(p.key()).filter(|k| !k.trim().is_empty()).ok_or_else(|| anyhow!("{} is not set", p.key()))?;
     let page = page.clamp(1, MAX_PAGE);
     let seen_as = format!("{}|{page}", same_words(query));
     if let Some(hits) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&seen_as)) {
         return Ok(hits.clone());
     }
     SEARCHES.fetch_add(1, Ordering::SeqCst);
+    let found = search_once(p, query, page).await?;
+    SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(seen_as, found.clone());
+    Ok(found)
+}
+
+/// One request to one provider, with nothing remembered and nothing counted:
+/// what [`search`] makes for a run, and what a caller outside a run (the
+/// chat, in the website's process, which serves everyone and outlives any
+/// search) makes directly. `page` is 1-based.
+pub async fn search_once(p: Provider, query: &str, page: i64) -> Result<Vec<Hit>> {
+    let query = query.trim();
+    if query.is_empty() {
+        bail!("web_search needs a query");
+    }
+    let key = crate::config::get(p.key()).filter(|k| !k.trim().is_empty()).ok_or_else(|| anyhow!("{} is not set", p.key()))?;
+    let page = page.clamp(1, MAX_PAGE);
     let request = match p {
         Provider::Brave => client()
             .get(format!("{}/res/v1/web/search", base(p)))
@@ -330,9 +345,7 @@ pub async fn search(query: &str, page: i64) -> Result<Vec<Hit>> {
         });
     }
     let body: Value = reply.json().await.context("read the search provider's answer")?;
-    let found = hits_of(p, &body);
-    SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(seen_as, found.clone());
-    Ok(found)
+    Ok(hits_of(p, &body))
 }
 
 /// The web results in Brave's answer ([`hits_of`]).

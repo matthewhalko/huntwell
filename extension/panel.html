@@ -39,6 +39,7 @@
         <button id="tab-plans" class="tab on" role="tab">Plans</button>
         <button id="tab-people" class="tab" role="tab">People</button>
         <button id="tab-queue" class="tab" role="tab">Queue <span id="queue-n" class="count" hidden></span></button>
+        <button id="tab-apply" class="tab" role="tab" hidden>Apply</button>
       </div>
       <div id="access" class="error" hidden>
         <p>Huntwell for Chrome has lost its access to Huntwell and LinkedIn.</p>
@@ -59,6 +60,11 @@
         </div>
       </div>
       <div id="settings-view" hidden>
+        <h1>Mode</h1>
+        <div class="seg" role="radiogroup" aria-label="Mode">
+          <button id="mode-sales" class="seg-btn" role="radio" type="button">Sales</button>
+          <button id="mode-jobs" class="seg-btn" role="radio" type="button">Job search</button>
+        </div>
         <h1>Send email from</h1>
         <div class="planrow sendas">
           <input id="send-as" type="email" placeholder="you@company.com" spellcheck="false" autocomplete="email" />
@@ -77,7 +83,50 @@
         </div>
         <p id="site-error" class="error" hidden></p>
       </div>
+      <div id="apply-view" hidden>
+        <div id="resume-drop" class="drop" tabindex="0" role="button" aria-label="Choose your resume">
+          <b id="resume-name">Drop your resume here</b>
+          <span id="resume-sub" class="muted sm">PDF, Word or text</span>
+        </div>
+        <input id="resume-file" type="file" accept=".pdf,.docx,.txt,.md,application/pdf,text/plain" hidden />
+        <button id="apply-fill" class="btn primary wide">Fill this page</button>
+        <div id="apply-status" class="bulk" hidden>
+          <span id="apply-status-text" aria-live="polite"></span>
+          <button id="apply-stop" class="btn sm" type="button">Stop</button>
+        </div>
+        <p id="apply-error" class="error" hidden></p>
+        <div id="apply-frame" class="bulk" hidden>
+          <span id="apply-frame-text"></span>
+          <button id="apply-frame-allow" class="btn primary sm" type="button">Allow and fill</button>
+        </div>
+        <div id="apply-result" hidden>
+          <div id="apply-count" class="apply-count" aria-live="polite"></div>
+          <div id="apply-needs" class="needs"></div>
+          <div id="apply-flags-head" class="apply-count" hidden>Flagged</div>
+          <div id="apply-flags" class="needs"></div>
+        </div>
+        <details id="apply-profile" class="fold">
+          <summary>Profile</summary>
+          <div id="profile-fields"></div>
+          <button id="apply-clear" class="btn sm ghost" type="button" hidden>Remove my resume and profile</button>
+        </details>
+        <details id="apply-jobs" class="fold">
+          <summary>Jobs</summary>
+          <select id="jobs-plan" aria-label="Search plan" hidden></select>
+          <div id="jobs" class="list"></div>
+          <button id="jobs-more" class="btn sm wide" hidden>Show more</button>
+          <div id="jobs-empty" class="empty" hidden><p><b>No jobs here yet.</b></p></div>
+        </details>
+      </div>
       <div id="plans-view">
+        <button id="plan-new" class="btn sm" type="button" aria-expanded="false" hidden>+ New plan</button>
+        <div id="plan-form" hidden>
+          <textarea id="plan-brief" rows="3" maxlength="600" placeholder="Describe who or what to find…" aria-label="New search plan"></textarea>
+          <div class="row between">
+            <button id="plan-cancel" class="btn sm ghost" type="button">Cancel</button>
+            <button id="plan-create" class="btn primary sm" type="button">Create plan</button>
+          </div>
+        </div>
         <div id="plans" class="list" aria-live="polite"></div>
         <div id="plans-empty" class="empty" hidden>
           <p><b>No search plans yet.</b></p>
@@ -123,8 +172,9 @@
     </section>
   </main>
 
-  <footer class="foot muted sm">Huntwell fills it in. You press Send — always.</footer>
+  <footer id="foot" class="foot muted sm">Huntwell fills it in. You press Send — always.</footer>
   <script type="module" src="panel.js"></script>
   <script type="module" src="assistant.js"></script>
+  <script type="module" src="apply.js"></script>
 </body>
 </html>

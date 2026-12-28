@@ -15,9 +15,13 @@ pub mod outreach;
 pub mod mcp_api;
 pub mod crm;
 pub mod contacts;
+pub mod ext_apply;
 pub mod ext_assistant;
+pub mod ext_linkedin;
 pub mod extension;
 pub mod support;
+pub mod chat;
+pub mod emailfinder;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -181,6 +185,7 @@ async fn serve_app(db: Db, addr: &str, with_scheduler: bool) -> Result<()> {
     api::listen_metered_runs(state.clone());
     // Local dispatch: start runs that wait for room, as room opens.
     runner::spawn_local_queue(state.clone());
+    ext_linkedin::spawn_sweep(state.db.clone());
     billing::spawn_auto_reload(state.db.clone());
     billing::spawn_signup_credit(state.db.clone());
     // Push plans' new results into connected CRMs (web::crm).

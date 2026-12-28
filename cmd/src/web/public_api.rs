@@ -565,6 +565,7 @@ async fn cancel_execution(
     };
     let _ = super::runner::cancel(&state, c.workspace, id).await;
     if matches!(run.status.as_str(), "queued" | "running") {
+        let _ = store::request_execution_cancel(&state.db, id).await;
         let _ = store::finish_execution(&state.db, id, "cancelled", Some(130)).await;
     }
     Json(json!({ "id": id, "status": "cancelled" })).into_response()

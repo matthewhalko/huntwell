@@ -1067,6 +1067,10 @@ pub struct WaitlistRow {
     /// Free credit to grant once they have a verified account; 0 = none.
     pub signup_credit_usd: f64,
     pub signup_credit_applied_at: Option<String>,
+    /// The last reminder that their invitation is waiting, and how many since
+    /// it was sent.
+    pub reminded_at: Option<String>,
+    pub reminders: i32,
 }
 
 /// The secret a sign-up invitation link carries. 256 bits, so it cannot be
@@ -1080,7 +1084,7 @@ pub fn new_invite_token() -> String {
 /// How long a sign-up invitation stays good.
 pub const SIGNUP_INVITE_DAYS: i64 = 14;
 
-const WAITLIST_COLS: &str = "waitlist_id,email,name,note,status,requested_at,invited_at,invited_by,invite_expires_at,joined_at,account_id,created_at,signup_credit_micros,signup_credit_applied_at";
+const WAITLIST_COLS: &str = "waitlist_id,email,name,note,status,requested_at,invited_at,invited_by,invite_expires_at,joined_at,account_id,created_at,signup_credit_micros,signup_credit_applied_at,reminded_at,reminders";
 
 fn waitlist_from(r: &sqlx::postgres::PgRow) -> WaitlistRow {
     let at = |i: usize| r.get::<Option<DateTime<Utc>>, _>(i).map(|d| d.to_rfc3339());
@@ -1099,6 +1103,8 @@ fn waitlist_from(r: &sqlx::postgres::PgRow) -> WaitlistRow {
         created_at: r.get::<DateTime<Utc>, _>(11).to_rfc3339(),
         signup_credit_usd: r.get::<i64, _>(12) as f64 / 1e6,
         signup_credit_applied_at: at(13),
+        reminded_at: at(14),
+        reminders: r.get(15),
     }
 }
 
@@ -1231,7 +1237,7 @@ pub async fn invite_to_signup(
              status='invited', invited_at=now(), invited_by=excluded.invited_by,
              invite_token_hash=excluded.invite_token_hash, invite_expires_at=excluded.invite_expires_at,
              name=CASE WHEN excluded.name<>'' THEN excluded.name ELSE waitlist.name END,
-             declined_at=NULL
+             declined_at=NULL, reminded_at=NULL, reminders=0
            WHERE waitlist.status<>'joined'
            RETURNING {WAITLIST_COLS}"#
     ))
@@ -1243,6 +1249,25 @@ pub async fn invite_to_signup(
     .fetch_optional(db)
     .await?;
     row.as_ref().map(waitlist_from).ok_or_else(|| anyhow!("{email} has already joined"))
+}
+
+/// Remind someone that their invitation is waiting. Only an invited row: the
+/// link in the reminder is a new one (the token of the old one was never kept,
+/// only its hash), good for the full time again, and the earlier link stops
+/// working. `None` when the row is not an open invitation.
+pub async fn remind_signup(db: &Db, waitlist_id: i64, token_hash: &str, valid_days: i64) -> Result<Option<WaitlistRow>> {
+    let row = sqlx::query(&format!(
+        r#"UPDATE waitlist SET invite_token_hash=$2, invite_expires_at=now() + make_interval(days => $3::int),
+                               reminded_at=now(), reminders=reminders+1
+           WHERE waitlist_id=$1 AND status='invited'
+           RETURNING {WAITLIST_COLS}"#
+    ))
+    .bind(waitlist_id)
+    .bind(token_hash)
+    .bind(valid_days.clamp(1, 90) as i32)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.as_ref().map(waitlist_from))
 }
 
 /// Turn someone down. They are not told, and a later sign-up request from the
@@ -1333,6 +1358,8 @@ pub async fn purge_account(db: &Db, account_id: i64) -> Result<Purge> {
         r#"DELETE FROM outreach_version WHERE account_id=$1"#,
         r#"DELETE FROM outreach WHERE account_id=$1"#,
         r#"DELETE FROM outreach_profile WHERE account_id=$1"#,
+        r#"DELETE FROM chat WHERE account_id=$1 OR created_by=$1"#,
+        r#"DELETE FROM email_guess WHERE account_id=$1 OR created_by=$1"#,
         r#"DELETE FROM crm_push WHERE account_id=$1"#,
         r#"DELETE FROM plan_crm WHERE account_id=$1"#,
         r#"DELETE FROM crm_connection WHERE account_id=$1"#,
@@ -4344,6 +4371,80 @@ pub async fn load_candidates(db: &Db, plan_id: i64, shape: &str, limit: i64) -> 
     .await?)
 }
 
+// ---- runs in the person's own browser (web/ext_linkedin.rs) ----
+
+/// `execution.trigger` of a run the Chrome extension carries out. No worker
+/// and no local slot ever picks one up.
+pub const BROWSER_TRIGGER: &str = "browser";
+/// How such a run's log begins a line for an address it opened.
+pub const BROWSER_OPENED: &str = "opened ";
+
+pub async fn count_candidates_since(db: &Db, plan_id: i64, since: DateTime<Utc>) -> Result<i64> {
+    Ok(sqlx::query_scalar(r#"SELECT count(*) FROM candidate WHERE plan_id=$1 AND found_at >= $2"#).bind(plan_id).bind(since).fetch_one(db).await?)
+}
+
+/// Every LinkedIn link a plan already holds someone by, waiting ones included.
+pub async fn plan_linkedin_links(db: &Db, account_id: i64, plan_id: i64) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT linkedin FROM prospect WHERE account_id=$1 AND plan_id=$2 AND linkedin <> ''
+           UNION SELECT source_key FROM prospect WHERE account_id=$1 AND plan_id=$2 AND source_key LIKE 'linkedin.com/in/%'
+           UNION SELECT c.source_key FROM candidate c JOIN plan p ON p.plan_id=c.plan_id
+             WHERE p.account_id=$1 AND c.plan_id=$2 AND c.source_key LIKE 'linkedin.com/in/%'"#,
+    )
+    .bind(account_id)
+    .bind(plan_id)
+    .fetch_all(db)
+    .await?)
+}
+
+/// Fill a LinkedIn-found person's blank email or phone. False when there was
+/// nothing to fill.
+pub async fn fill_prospect_contact(db: &Db, account_id: i64, plan_id: i64, key: &str, email: &str, phone: &str) -> Result<bool> {
+    let n = sqlx::query(
+        r#"UPDATE prospect SET
+             email = CASE WHEN email='' THEN $4 ELSE email END,
+             email_status = CASE WHEN email='' AND $4<>'' THEN '' ELSE email_status END,
+             phone = CASE WHEN phone='' THEN $5 ELSE phone END,
+             last_seen_utc = now()
+           WHERE account_id=$1 AND plan_id=$2 AND source_key=$3 AND ((email='' AND $4<>'') OR (phone='' AND $5<>''))"#,
+    )
+    .bind(account_id)
+    .bind(plan_id)
+    .bind(key)
+    .bind(email)
+    .bind(phone)
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(n > 0)
+}
+
+/// The addresses a plan's earlier browser runs opened, newest first.
+pub async fn browser_run_pages(db: &Db, plan_id: i64, except: i64, limit: i64) -> Result<Vec<String>> {
+    let lines: Vec<String> = sqlx::query_scalar(
+        r#"SELECT l.line FROM execution_log l JOIN execution e ON e.execution_id=l.execution_id
+           WHERE e.plan_id=$1 AND e.trigger='browser' AND e.execution_id<>$2 AND l.line LIKE 'opened https://%' AND l.line NOT LIKE '%linkedin.com/in/%'
+           ORDER BY l.execution_id DESC, l.seq DESC LIMIT $3"#,
+    )
+    .bind(plan_id)
+    .bind(except)
+    .bind(limit)
+    .fetch_all(db)
+    .await?;
+    Ok(lines.into_iter().filter_map(|l| l.strip_prefix(BROWSER_OPENED).map(str::to_string)).collect())
+}
+
+/// Browser runs nothing has been heard from for `secs`.
+pub async fn silent_browser_runs(db: &Db, secs: i64) -> Result<Vec<i64>> {
+    Ok(sqlx::query_scalar(
+        r#"SELECT execution_id FROM execution WHERE trigger='browser' AND status IN ('queued','running')
+           AND coalesce(heartbeat_at, started_at) < now() - make_interval(secs => $1)"#,
+    )
+    .bind(secs as f64)
+    .fetch_all(db)
+    .await?)
+}
+
 /// Rows a run has now dealt with (kept, turned away or unusable).
 pub async fn drop_candidates(db: &Db, plan_id: i64, keys: &[String]) -> Result<()> {
     if keys.is_empty() {
@@ -5736,7 +5837,10 @@ pub async fn set_connected_logins(db: &Db, account_id: i64, on: bool) -> Result<
 /// `jev` is the Jev layer, an experiment in spending less: the workspace's
 /// runs ask Jev which lookups, search results and pages are worth the model's
 /// time (`crate::jev`, `pipeline::jev_site`). Nothing in the app shows it.
-pub const MODULES: &[(&str, &str)] = &[("crm", "CRM"), (MODULE_CREEPER, "Creeper mode"), (MODULE_JEV, "Jev layer")];
+pub const MODULES: &[(&str, &str)] = &[("crm", "CRM"), (MODULE_CREEPER, "Creeper mode"), (MODULE_JEV, "Jev layer"), (MODULE_EMAIL_FINDER, "Email finder")];
+/// The email finder (`crate::emailfinder`): a person's likeliest address at a
+/// company, worked out from its site and checked with NeverBounce.
+pub const MODULE_EMAIL_FINDER: &str = "email_finder";
 pub const MODULE_CREEPER: &str = "creeper";
 pub const MODULE_JEV: &str = "jev";
 
@@ -6638,6 +6742,30 @@ pub async fn request_execution_stop(db: &Db, execution_id: i64) -> Result<Option
     }
 }
 
+/// The run's process takes the run: true for the first process to ask while
+/// the run is still to be done, false for every other (`process_taken_at`).
+pub async fn take_execution(db: &Db, execution_id: i64) -> Result<bool> {
+    let n = sqlx::query(
+        r#"UPDATE execution SET process_taken_at=now()
+           WHERE execution_id=$1 AND process_taken_at IS NULL AND status IN ('queued','running')"#,
+    )
+    .bind(execution_id)
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(n > 0)
+}
+
+/// The run's row says it is over (cancelled, failed, finished) or is gone.
+/// Only a definite answer counts: an error is "no".
+pub async fn execution_ended_elsewhere(db: &Db, execution_id: i64) -> bool {
+    match sqlx::query_scalar::<_, String>(r#"SELECT status FROM execution WHERE execution_id=$1"#).bind(execution_id).fetch_optional(db).await {
+        Ok(Some(status)) => !matches!(status.as_str(), "queued" | "running"),
+        Ok(None) => true,
+        Err(_) => false,
+    }
+}
+
 pub async fn execution_stop_requested(db: &Db, execution_id: i64) -> bool {
     sqlx::query_scalar(r#"SELECT stop_requested FROM execution WHERE execution_id=$1"#).bind(execution_id).fetch_optional(db).await.ok().flatten().unwrap_or(false)
 }
@@ -6671,7 +6799,7 @@ pub async fn count_found_since(db: &Db, plan_id: i64, since: DateTime<Utc>) -> R
 pub async fn queued_local_executions(db: &Db, limit: i64) -> Result<Vec<(i64, i64, i64)>> {
     Ok(sqlx::query_as(
         r#"SELECT execution_id, plan_id, account_id FROM execution
-           WHERE status='queued' AND host_id IS NULL ORDER BY execution_id LIMIT $1"#,
+           WHERE status='queued' AND host_id IS NULL AND trigger<>'browser' ORDER BY execution_id LIMIT $1"#,
     )
     .bind(limit.clamp(1, 500))
     .fetch_all(db)
@@ -6680,7 +6808,7 @@ pub async fn queued_local_executions(db: &Db, limit: i64) -> Result<Vec<(i64, i6
 
 pub async fn unplaced_queued_executions(db: &Db, limit: i64) -> Result<Vec<i64>> {
     Ok(sqlx::query_scalar(
-        r#"SELECT execution_id FROM execution WHERE status='queued' AND host_id IS NULL ORDER BY execution_id LIMIT $1"#,
+        r#"SELECT execution_id FROM execution WHERE status='queued' AND host_id IS NULL AND trigger<>'browser' ORDER BY execution_id LIMIT $1"#,
     )
     .bind(limit.clamp(1, 200))
     .fetch_all(db)
@@ -8124,6 +8252,217 @@ pub async fn list_outreach(db: &Db, account_id: i64, limit: i64) -> Result<Vec<O
     Ok(rows.iter().map(OutreachRow::from_row).collect::<Result<Vec<_>, _>>()?)
 }
 
+// ---------------------------------------------------------------------------
+// Chats with the model (`crate::chat`, `web/chat.rs`)
+// ---------------------------------------------------------------------------
+
+/// One person looked up with the email finder (`email_guess`).
+#[derive(Debug, Clone, Serialize)]
+pub struct EmailGuessRow {
+    pub email_guess_id: i64,
+    pub name: String,
+    pub website: String,
+    pub email: String,
+    pub confidence: String,
+    pub pattern: String,
+    pub source: String,
+    pub reason: String,
+    pub checks: i32,
+    /// What was tried and what the site published (`web/emailfinder.rs`).
+    pub detail: serde_json::Value,
+    pub created_by_name: String,
+    pub created_at: DateTime<Utc>,
+}
+
+const EMAIL_GUESS_COLS: &str = "g.email_guess_id, g.name, g.website, g.email, g.confidence, g.pattern, g.source, g.reason, g.checks, g.detail_json, COALESCE(NULLIF(a.display_name,''), a.email, ''), g.created_at";
+
+fn email_guess_from(r: &sqlx::postgres::PgRow) -> EmailGuessRow {
+    EmailGuessRow {
+        email_guess_id: r.get(0),
+        name: r.get(1),
+        website: r.get(2),
+        email: r.get(3),
+        confidence: r.get(4),
+        pattern: r.get(5),
+        source: r.get(6),
+        reason: r.get(7),
+        checks: r.get(8),
+        detail: serde_json::from_str(r.get::<&str, _>(9)).unwrap_or(serde_json::Value::Null),
+        created_by_name: r.get(10),
+        created_at: r.get(11),
+    }
+}
+
+/// What a lookup came to, to be recorded.
+pub struct NewEmailGuess<'a> {
+    pub name: &'a str,
+    pub website: &'a str,
+    pub email: &'a str,
+    pub confidence: &'a str,
+    pub pattern: &'a str,
+    pub source: &'a str,
+    pub reason: &'a str,
+    pub checks: i64,
+    pub detail: &'a serde_json::Value,
+}
+
+pub async fn add_email_guess(db: &Db, account_id: i64, person_id: i64, g: &NewEmailGuess<'_>) -> Result<EmailGuessRow> {
+    let id: i64 = sqlx::query_scalar(
+        r#"INSERT INTO email_guess (account_id, created_by, name, website, email, confidence, pattern, source, reason, checks, detail_json)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING email_guess_id"#,
+    )
+    .bind(account_id)
+    .bind(person_id)
+    .bind(g.name.chars().take(120).collect::<String>())
+    .bind(g.website.chars().take(255).collect::<String>())
+    .bind(g.email.chars().take(320).collect::<String>())
+    .bind(g.confidence)
+    .bind(g.pattern)
+    .bind(g.source)
+    .bind(g.reason)
+    .bind(g.checks.clamp(0, i32::MAX as i64) as i32)
+    .bind(g.detail.to_string())
+    .fetch_one(db)
+    .await?;
+    let row = sqlx::query(&format!("SELECT {EMAIL_GUESS_COLS} FROM email_guess g LEFT JOIN account a ON a.account_id=g.created_by WHERE g.account_id=$1 AND g.email_guess_id=$2"))
+        .bind(account_id)
+        .bind(id)
+        .fetch_one(db)
+        .await?;
+    Ok(email_guess_from(&row))
+}
+
+/// A workspace's lookups, newest first.
+pub async fn list_email_guesses(db: &Db, account_id: i64, limit: i64) -> Result<Vec<EmailGuessRow>> {
+    let rows = sqlx::query(&format!(
+        "SELECT {EMAIL_GUESS_COLS} FROM email_guess g LEFT JOIN account a ON a.account_id=g.created_by WHERE g.account_id=$1 ORDER BY g.created_at DESC, g.email_guess_id DESC LIMIT $2"
+    ))
+    .bind(account_id)
+    .bind(limit.clamp(1, 1000))
+    .fetch_all(db)
+    .await?;
+    Ok(rows.iter().map(email_guess_from).collect())
+}
+
+pub async fn delete_email_guess(db: &Db, account_id: i64, email_guess_id: i64) -> Result<bool> {
+    Ok(sqlx::query(r#"DELETE FROM email_guess WHERE account_id=$1 AND email_guess_id=$2"#).bind(account_id).bind(email_guess_id).execute(db).await?.rows_affected() > 0)
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct ChatRow {
+    pub chat_id: i64,
+    pub title: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct ChatMessageRow {
+    pub chat_message_id: i64,
+    /// `user` or `assistant`.
+    pub role: String,
+    pub body: String,
+    pub web_searches: i32,
+    pub created_at: DateTime<Utc>,
+}
+
+/// A person's chats in a workspace, newest talked in first. A chat is its
+/// asker's alone: every function here takes the workspace and the person.
+pub async fn list_chats(db: &Db, account_id: i64, person_id: i64, limit: i64) -> Result<Vec<ChatRow>> {
+    Ok(sqlx::query_as(
+        r#"SELECT chat_id, title, created_at, updated_at FROM chat
+           WHERE account_id=$1 AND created_by=$2 ORDER BY updated_at DESC LIMIT $3"#,
+    )
+    .bind(account_id)
+    .bind(person_id)
+    .bind(limit.clamp(1, 500))
+    .fetch_all(db)
+    .await?)
+}
+
+pub async fn get_chat(db: &Db, account_id: i64, person_id: i64, chat_id: i64) -> Result<Option<ChatRow>> {
+    Ok(sqlx::query_as(r#"SELECT chat_id, title, created_at, updated_at FROM chat WHERE account_id=$1 AND created_by=$2 AND chat_id=$3"#)
+        .bind(account_id)
+        .bind(person_id)
+        .bind(chat_id)
+        .fetch_optional(db)
+        .await?)
+}
+
+pub async fn create_chat(db: &Db, account_id: i64, person_id: i64, title: &str) -> Result<ChatRow> {
+    Ok(sqlx::query_as(r#"INSERT INTO chat (account_id, created_by, title) VALUES ($1,$2,$3) RETURNING chat_id, title, created_at, updated_at"#)
+        .bind(account_id)
+        .bind(person_id)
+        .bind(title.chars().take(120).collect::<String>())
+        .fetch_one(db)
+        .await?)
+}
+
+pub async fn delete_chat(db: &Db, account_id: i64, person_id: i64, chat_id: i64) -> Result<bool> {
+    Ok(sqlx::query(r#"DELETE FROM chat WHERE account_id=$1 AND created_by=$2 AND chat_id=$3"#)
+        .bind(account_id)
+        .bind(person_id)
+        .bind(chat_id)
+        .execute(db)
+        .await?
+        .rows_affected()
+        > 0)
+}
+
+/// A chat's turns, oldest first. Empty for a chat that is not this person's.
+pub async fn chat_messages(db: &Db, account_id: i64, person_id: i64, chat_id: i64) -> Result<Vec<ChatMessageRow>> {
+    Ok(sqlx::query_as(
+        r#"SELECT m.chat_message_id, m.role, m.body, m.web_searches, m.created_at FROM chat_message m
+           JOIN chat c ON c.chat_id=m.chat_id
+           WHERE m.account_id=$1 AND c.account_id=$1 AND c.created_by=$2 AND m.chat_id=$3 ORDER BY m.chat_message_id"#,
+    )
+    .bind(account_id)
+    .bind(person_id)
+    .bind(chat_id)
+    .fetch_all(db)
+    .await?)
+}
+
+/// What an answer was written by and billed as; default for a question.
+#[derive(Debug, Clone, Default)]
+pub struct ChatSpend<'a> {
+    pub model: &'a str,
+    pub usage: TokenUsage,
+    pub web_searches: i64,
+}
+
+/// Add a turn to a chat of this person's and bump the chat. `None` when the
+/// chat is not theirs.
+pub async fn add_chat_message(db: &Db, account_id: i64, person_id: i64, chat_id: i64, role: &str, body: &str, spend: &ChatSpend<'_>) -> Result<Option<ChatMessageRow>> {
+    let mut tx = db.begin().await?;
+    let touched = sqlx::query(r#"UPDATE chat SET updated_at=now() WHERE account_id=$1 AND created_by=$2 AND chat_id=$3"#)
+        .bind(account_id)
+        .bind(person_id)
+        .bind(chat_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    if touched == 0 {
+        return Ok(None);
+    }
+    let row: ChatMessageRow = sqlx::query_as(
+        r#"INSERT INTO chat_message (chat_id, account_id, role, body, model, input_tokens, output_tokens, web_searches)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING chat_message_id, role, body, web_searches, created_at"#,
+    )
+    .bind(chat_id)
+    .bind(account_id)
+    .bind(role)
+    .bind(body)
+    .bind(spend.model.chars().take(160).collect::<String>())
+    .bind(spend.usage.input.clamp(0, i32::MAX as i64) as i32)
+    .bind(spend.usage.output.clamp(0, i32::MAX as i64) as i32)
+    .bind(spend.web_searches.clamp(0, i32::MAX as i64) as i32)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some(row))
+}
+
 /// A value that changes whenever any draft of the workspace is written,
 /// edited, queued or sent: for telling an open panel to look again.
 pub async fn outreach_stamp(db: &Db, account_id: i64) -> Result<String> {
@@ -9315,6 +9654,33 @@ mod kind_permission_tests {
 #[cfg(test)]
 mod purge_tests {
     use super::*;
+
+    /// Against the dev database: a reminder gives an invited person a new
+    /// link (the old one stops working) and counts; nobody else can be
+    /// reminded; a fresh invitation starts the count again.
+    #[tokio::test]
+    #[ignore = "needs the dev database"]
+    async fn a_reminder_replaces_the_link_and_only_for_an_open_invitation() {
+        let db = connect(&crate::config::database_url().unwrap(), 2).await.unwrap();
+        migrate(&db).await.unwrap();
+        let email = format!("remind-{}@local.test", chrono::Utc::now().timestamp_nanos_opt().unwrap());
+        assert!(join_waitlist(&db, &email, "Ada", "", "").await.unwrap());
+        let id: i64 = sqlx::query_scalar("SELECT waitlist_id FROM waitlist WHERE email=$1").bind(&email).fetch_one(&db).await.unwrap();
+        assert!(remind_signup(&db, id, &sha256_hex("early"), 14).await.unwrap().is_none(), "someone still waiting has no invitation to be reminded of");
+
+        invite_to_signup(&db, &email, "", "ops@huntwell.test", &sha256_hex("first"), 14).await.unwrap();
+        let row = remind_signup(&db, id, &sha256_hex("second"), 14).await.unwrap().unwrap();
+        assert_eq!((row.status.as_str(), row.reminders, row.reminded_at.is_some()), ("invited", 1, true));
+        assert!(signup_invite(&db, &sha256_hex("first")).await.unwrap().is_none());
+        assert_eq!(signup_invite(&db, &sha256_hex("second")).await.unwrap().map(|x| x.0), Some(email.clone()));
+        assert_eq!(remind_signup(&db, id, &sha256_hex("third"), 14).await.unwrap().unwrap().reminders, 2);
+
+        let again = invite_to_signup(&db, &email, "", "ops@huntwell.test", &sha256_hex("fourth"), 14).await.unwrap();
+        assert_eq!((again.reminders, again.reminded_at), (0, None));
+        assert!(decline_waitlist(&db, id).await.unwrap());
+        assert!(remind_signup(&db, id, &sha256_hex("fifth"), 14).await.unwrap().is_none());
+        delete_waitlist(&db, id).await.unwrap();
+    }
 
     /// Against the dev database: free credit lands in the wallet as a grant,
     /// the owner is emailed once, and a repeated payment is neither credited

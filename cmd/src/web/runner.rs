@@ -260,6 +260,16 @@ async fn launch(state: &App, execution_id: i64, plan_id: i64, account_id: i64) -
         let _ = t_out.await;
         let _ = t_err.await;
         let code = status.as_ref().ok().and_then(|s| s.code());
+        if code == Some(crate::pipeline::NOT_MINE) {
+            // It never had the run: the run and its row are someone else's.
+            let mut active = state.active.lock().await;
+            if active.get(&execution_id).is_some_and(|a| a.pid == pid) {
+                active.remove(&execution_id);
+            }
+            drop(active);
+            QUEUE_WAKE.notify_one();
+            return;
+        }
         let cancelled = state.active.lock().await.remove(&execution_id).is_none();
         // The child normally writes its own final status; these only apply
         // if it died before it could.
@@ -339,24 +349,87 @@ pub async fn stop_all(state: &App) {
     }
 }
 
-pub(crate) async fn kill_group(pid: u32) {
+/// Signal a run's whole process group: TERM, or KILL when `hard`. Done with the
+/// system call, never the `kill` program: run 184 was cancelled a second after
+/// it began, its supervisor ran `kill -TERM -<pid>`, nothing died, and nothing
+/// said so; the run worked for another 34 minutes. A group already gone is
+/// success; anything else is the caller's to report.
+pub(crate) fn signal_group(pid: u32, hard: bool) -> std::io::Result<()> {
+    // 0 would be our own group, and a pid past i32 is no pid.
+    let group = i32::try_from(pid).ok().filter(|p| *p > 1).ok_or_else(|| std::io::Error::other(format!("no process group to signal (pid {pid})")))?;
     #[cfg(unix)]
     {
-        let term = Command::new("kill").arg("-TERM").arg(format!("-{pid}")).status().await;
-        if term.is_err() {
-            return;
+        let sig = if hard { libc::SIGKILL } else { libc::SIGTERM };
+        // SAFETY: kill(2) takes two integers and touches no memory of ours.
+        if unsafe { libc::kill(-group, sig) } == 0 {
+            return Ok(());
         }
-        for _ in 0..20 {
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-            let alive = Command::new("kill").arg("-0").arg(pid.to_string()).status().await.map(|s| s.success()).unwrap_or(false);
-            if !alive {
-                return;
-            }
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() == Some(libc::ESRCH) {
+            return Ok(());
         }
-        let _ = Command::new("kill").arg("-KILL").arg(format!("-{pid}")).status().await;
+        Err(e)
     }
     #[cfg(not(unix))]
     {
-        let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).status().await;
+        let _ = hard;
+        std::process::Command::new("taskkill").args(["/PID", &group.to_string(), "/T", "/F"]).status().map(|_| ())
+    }
+}
+
+/// Whether anything of the run's group is still there (a process not yet
+/// reaped counts).
+#[cfg(unix)]
+fn group_alive(pid: u32) -> bool {
+    let Ok(group) = i32::try_from(pid) else { return false };
+    // SAFETY: as above; signal 0 only asks.
+    group > 1 && unsafe { libc::kill(-group, 0) } == 0
+}
+
+/// TERM to the run's group, KILL five seconds later if it is still there.
+pub(crate) async fn kill_group(pid: u32) {
+    if let Err(e) = signal_group(pid, false) {
+        tracing::error!(pid, "could not signal a run's process group: {e}");
+    }
+    #[cfg(unix)]
+    {
+        for _ in 0..20 {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            if !group_alive(pid) {
+                return;
+            }
+        }
+        if let Err(e) = signal_group(pid, true) {
+            tracing::error!(pid, "could not kill a run's process group: {e}");
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod signal_tests {
+    use super::*;
+
+    /// A run's group is signalled by the system call: a child that ignores
+    /// TERM is still there after it, and gone after KILL.
+    #[tokio::test]
+    async fn a_group_that_ignores_term_is_killed() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg("trap '' TERM; sleep 30 & wait").process_group(0);
+        let mut child = cmd.spawn().expect("spawn sh");
+        let pid = child.id().expect("pid");
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+        signal_group(pid, false).expect("TERM");
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(child.try_wait().expect("try_wait").is_none(), "it ignores TERM");
+
+        signal_group(pid, true).expect("KILL");
+        let status = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await.expect("dies").expect("wait");
+        assert!(!status.success());
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(!group_alive(pid), "the sleep it started went with it");
+        // Gone is success, and our own group is never the target.
+        signal_group(pid, true).expect("a group already gone");
+        assert!(signal_group(0, true).is_err());
     }
 }

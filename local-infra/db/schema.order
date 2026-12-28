@@ -58,6 +58,11 @@ contact_activity.sql
 support_conversation.sql
 support_message.sql
 support_attachment.sql
+# Chats with the model, for someone who asked a question rather than a search.
+chat.sql
+chat_message.sql
+# People looked up with the email finder module.
+email_guess.sql
 # Slack messages owed to the operators' channels (admin → Alerts).
 operator_alert.sql
 setting.sql

@@ -11,6 +11,8 @@ import PlanDetail from './pages/PlanDetail'
 import Runs from './pages/Runs'
 import RunView from './pages/RunView'
 import Outreach from './pages/Outreach'
+import Chat from './pages/Chat'
+import EmailFinder from './pages/EmailFinder'
 import Crm, { ContactPage } from './pages/Crm'
 import ExtensionAuthorize from './pages/ExtensionAuthorize'
 import Usage from './pages/Usage'
@@ -99,6 +101,9 @@ export default function App() {
         {/* The cross-plan Results page is gone; a plan's own Results tab is
             where results live. Old links still land. */}
         <Route path="prospects" element={<Navigate to="/app/plans" replace />} />
+        <Route path="chat" element={<Chat />} />
+        <Route path="chat/:id" element={<Chat />} />
+        <Route path="email-finder" element={<EmailFinder />} />
         <Route path="outreach" element={<Outreach />} />
         <Route path="crm" element={<Crm />} />
         <Route path="crm/:id" element={<ContactPage />} />

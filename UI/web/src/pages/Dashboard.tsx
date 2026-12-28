@@ -6,6 +6,7 @@ import { useAuth } from '../auth'
 import { BuildingPhrase, Modal, Spinner, useBuildingPhrase, useToast } from '../components/ui'
 import { CardDialog } from '../components/CardDialog'
 import { MustHaveChips, PlanAskOptions, usePlanAsk } from '../components/PlanAskOptions'
+import { readsAsQuestion } from '../questions'
 import Setup, { browserZone } from '../components/Setup'
 import { ClockIcon } from '../components/icons'
 
@@ -184,9 +185,16 @@ export default function Dashboard() {
     api.put('/api/auth/me', { browser_timezone: browserZone(), onboarded: true }).then(refresh).catch(() => {})
     return false
   }
+  // A question, not a search: it opens a chat. "Build plan" stays beside it
+  // for the search this guess got wrong.
+  const asking = readsAsQuestion(q)
   const goNow = (e?: React.FormEvent) => {
     e?.preventDefault()
     if (!q.trim() || busy) return
+    if (asking) {
+      nav('/app/chat', { state: { question: q.trim() } })
+      return
+    }
     if (welcome()) {
       setSetup(() => startSearch)
       return
@@ -232,7 +240,7 @@ export default function Dashboard() {
             rows={3}
             placeholder={ph}
           />
-          <MustHaveChips ask={ask} brief={q} disabled={busy} />
+          {!asking && <MustHaveChips ask={ask} brief={q} disabled={busy} />}
           <div className="ask-actions">
             <span className="muted sm">
               {building ? <BuildingPhrase text={building} /> : <span className="ask-hint">Enter to go · Shift+Enter for a new line</span>}
@@ -259,13 +267,13 @@ export default function Dashboard() {
                   Build plan
                 </button>
               )}
-              <button className="btn primary" type="submit" disabled={!q.trim() || busy} title="Infer the target and build the search plan">
+              <button className="btn primary" type="submit" disabled={!q.trim() || busy} title={asking ? 'Ask this in a chat' : 'Infer the target and build the search plan'}>
                 {busy ? (
                   <>
                     <Spinner /> {building}
                   </>
                 ) : (
-                  'Go now →'
+                  asking ? 'Ask →' : 'Go now →'
                 )}
               </button>
             </div>

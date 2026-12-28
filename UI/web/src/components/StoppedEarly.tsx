@@ -6,6 +6,7 @@ import { useToast } from './ui'
 /// (`execution.stopped_reason` / `stopped_note`), or null when it did not.
 export function stoppedText(run: Run): string | null {
   if (run.stopped_reason === 'low_yield') return `Stopped early: ${run.stopped_note || 'almost nobody looked up was kept.'}`
+  if (run.stopped_reason === 'linkedin') return `Stopped early: ${run.stopped_note || 'LinkedIn could not be read.'}`
   if (run.stopped_reason === 'token_limit') return 'Stopped at its token limit.'
   return null
 }

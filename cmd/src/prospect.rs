@@ -13,6 +13,11 @@ use crate::normalize::{cleanse, cleanse_key, smart_title_case};
 
 pub type Ctx = BTreeMap<String, Value>;
 
+/// On a row found on LinkedIn in the person's own browser
+/// (`web/ext_linkedin.rs`): the profile it came from, `linkedin.com/in/…`.
+pub const LINKEDIN_KEY: &str = "_linkedin_key";
+pub const LINKEDIN_KEY_PREFIX: &str = "linkedin.com/in/";
+
 /// Mirrors the SQL Server [dbo].[Prospect] table.
 #[derive(Debug, Clone, Default)]
 #[allow(dead_code)]
@@ -85,7 +90,13 @@ impl Mapping {
             ..Default::default()
         };
 
-        p.source_key = cleanse_key(&rend(&self.source_key).map_err(|e| anyhow::anyhow!("source-key: {e}"))?);
+        // Someone found on LinkedIn is their profile, whatever the plan is
+        // keyed by: LinkedIn gives no company domain to key them on.
+        let profile = row.get(LINKEDIN_KEY).and_then(Value::as_str).map(cleanse_key).filter(|k| k.starts_with(LINKEDIN_KEY_PREFIX));
+        p.source_key = match &profile {
+            Some(k) => k.clone(),
+            None => cleanse_key(&rend(&self.source_key).map_err(|e| anyhow::anyhow!("source-key: {e}"))?),
+        };
         if p.source_key.is_empty() {
             bail!("source-key rendered to empty for row: {:?}", row);
         }
@@ -101,7 +112,10 @@ impl Mapping {
         p.email_status = cleanse(&rend(&self.email_status)?).to_lowercase();
         p.phone = cleanse(&rend(&self.phone)?);
         p.website = cleanse(&rend(&self.website)?);
-        p.linkedin = cleanse(&rend(&self.linkedin)?);
+        p.linkedin = match &profile {
+            Some(k) => format!("https://www.{k}"),
+            None => cleanse(&rend(&self.linkedin)?),
+        };
         p.location = smart_title_case(&rend(&self.location)?);
         p.notes = cleanse(&rend(&self.notes)?);
 
@@ -189,6 +203,11 @@ fn fields_in(tmpl: &str) -> BTreeSet<String> {
         .captures_iter(tmpl)
         .map(|c| c[1].to_string())
         .collect()
+}
+
+/// The fields a template reads, in the order it has them.
+pub fn fields_in_order(tmpl: &str) -> Vec<String> {
+    field_regex().captures_iter(tmpl).map(|c| c[1].to_string()).collect()
 }
 
 /// Builds the output contract appended to agent-authored scrape prompts.

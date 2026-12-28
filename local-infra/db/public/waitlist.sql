@@ -44,3 +44,9 @@ ALTER TABLE public.waitlist ADD COLUMN IF NOT EXISTS signup_credit_micros bigint
 -- When it was granted; set once, and the grant's `payment_ref` is the row's id,
 -- so it can never be given twice.
 ALTER TABLE public.waitlist ADD COLUMN IF NOT EXISTS signup_credit_applied_at timestamptz;
+
+-- "Send reminder" in the admin (an invited person who has not signed up yet):
+-- when the last one went and how many since the invitation, so an operator can
+-- see who has been nudged already. A fresh invitation starts the count again.
+ALTER TABLE public.waitlist ADD COLUMN IF NOT EXISTS reminded_at timestamptz;
+ALTER TABLE public.waitlist ADD COLUMN IF NOT EXISTS reminders integer NOT NULL DEFAULT 0;

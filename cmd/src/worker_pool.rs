@@ -33,6 +33,9 @@ use crate::store::{self, Db};
 
 const CLAIM_POLL: Duration = Duration::from_millis(1500);
 const HEARTBEAT_EVERY: Duration = Duration::from_secs(10);
+/// How long a run told to stop has before it is killed, and between kills
+/// while it is somehow still there.
+const KILL_AFTER: Duration = Duration::from_secs(5);
 
 pub async fn main() -> Result<()> {
     let host_id: i64 = std::env::var("HOST_ID")
@@ -138,7 +141,13 @@ async fn execute(db: &Db, execution_id: i64, slot: &str, term: &Arc<AtomicBool>)
 
     // Wait for the child while heartbeating; a heartbeat that reports a
     // cancel (or a slot SIGTERM) kills the group and lets the wait finish.
+    //
+    // The signal is sent from here and the wait goes on: the child is only
+    // reaped by `child.wait()`, so waiting anywhere else for it to die waits
+    // on a process that cannot go. While it lives, KILL is sent again every
+    // few seconds and the run's log says so: a cancel is never given up on.
     let mut killed = false;
+    let mut kill_again: Option<tokio::time::Instant> = None;
     let mut hb = tokio::time::interval(HEARTBEAT_EVERY);
     hb.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let status = loop {
@@ -149,9 +158,20 @@ async fn execute(db: &Db, execution_id: i64, slot: &str, term: &Arc<AtomicBool>)
                 if (cancel || term.load(Ordering::SeqCst)) && !killed {
                     let why = if cancel { "cancel requested" } else { "slot terminating" };
                     let _ = store::append_execution_log(db, execution_id, "stderr", &format!("{why} — stopping the run")).await;
-                    crate::web::runner::kill_group(pid).await;
+                    if let Err(e) = crate::web::runner::signal_group(pid, false) {
+                        let _ = store::append_execution_log(db, execution_id, "stderr", &format!("could not signal the run's process ({e}) — trying again")).await;
+                    }
                     killed = true;
+                    kill_again = Some(tokio::time::Instant::now() + KILL_AFTER);
                 }
+            }
+            _ = async { tokio::time::sleep_until(kill_again.unwrap_or_else(tokio::time::Instant::now)).await }, if kill_again.is_some() => {
+                let said = match crate::web::runner::signal_group(pid, true) {
+                    Ok(()) => "the run did not stop when asked — killing it".to_string(),
+                    Err(e) => format!("could not kill the run's process ({e}) — trying again"),
+                };
+                let _ = store::append_execution_log(db, execution_id, "stderr", &said).await;
+                kill_again = Some(tokio::time::Instant::now() + KILL_AFTER);
             }
         }
     };
@@ -159,6 +179,11 @@ async fn execute(db: &Db, execution_id: i64, slot: &str, term: &Arc<AtomicBool>)
     let _ = t_err.await;
 
     let code = status.as_ref().ok().and_then(|s| s.code());
+    if code == Some(crate::pipeline::NOT_MINE) {
+        // It never had the run: the run and its row are someone else's.
+        println!("worker-pool {slot}: run {execution_id} was not ours to start");
+        return Ok(());
+    }
     let (status_str, code) = match (killed, code) {
         (true, _) => ("cancelled", Some(130)),
         (false, Some(0)) => ("succeeded", Some(0)),

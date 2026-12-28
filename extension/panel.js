@@ -280,18 +280,118 @@ function ago(iso) {
   return `${Math.round(m / 1440)}d ago`
 }
 
+/// The plan searching LinkedIn in this browser, or what its last search came
+/// to: { planId, note, state: 'on' | 'done' | 'stuck' }. Told by the background worker.
+let search = null
+
+/// A plan's Run with its other way to run beside it.
+function runSplit(p, main) {
+  const caret = el('button', { class: 'btn sm primary caret', type: 'button', 'aria-label': 'More ways to run', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, '▾')
+  const item = el('button', { class: 'pick', type: 'button', role: 'menuitem' }, 'Run on LinkedIn')
+  const menu = el('div', { class: 'app-menu', role: 'menu' }, item)
+  menu.hidden = true
+  const wrap = el('div', { class: 'split run-split' }, main, caret, menu)
+  const open = (on) => {
+    menu.hidden = !on
+    caret.setAttribute('aria-expanded', String(on))
+    if (on) document.addEventListener('click', away, true)
+    else document.removeEventListener('click', away, true)
+  }
+  const away = (e) => !wrap.contains(e.target) && open(false)
+  wrap.addEventListener('click', (e) => e.stopPropagation())
+  wrap.addEventListener('keydown', (e) => e.key === 'Escape' && open(false))
+  caret.addEventListener('click', () => open(menu.hidden))
+  item.addEventListener('click', () => {
+    open(false)
+    planAction(p, 'linkedin', caret)
+  })
+  return wrap
+}
+
+/// Run or stop a plan from its card.
+async function planAction(p, what, btn) {
+  $('app-error').hidden = true
+  btn.disabled = true
+  try {
+    if (what === 'linkedin') {
+      const r = await chrome.runtime.sendMessage({ type: 'search-linkedin', planId: p.id })
+      if (r?.error) throw new Error(r.error)
+    } else {
+      if (what === 'stop') chrome.runtime.sendMessage({ type: 'search-stop', planId: p.id }).catch(() => {})
+      if (search?.planId === p.id) search = null
+      await api(`/plans/${p.id}/${what}`, { method: 'POST' })
+    }
+    p.running = what !== 'stop'
+  } catch (e) {
+    fail(e)
+  }
+  renderPlans()
+  renderPlan()
+}
+
+/// A plan from a sentence: it appears at once, and is ready to run when its
+/// search has been written.
+async function createPlan() {
+  const brief = $('plan-brief').value.trim()
+  if (!brief) return
+  $('app-error').hidden = true
+  $('plan-create').disabled = true
+  try {
+    const r = await api('/plans', { method: 'POST', body: { brief } })
+    $('plan-brief').value = ''
+    planForm(false)
+    planId = r.id
+    await loadPlans(true)
+  } catch (e) {
+    fail(e)
+  }
+  $('plan-create').disabled = false
+}
+
+/// The new-plan box is out of the way until asked for.
+function planForm(open) {
+  $('plan-form').hidden = !open
+  $('plan-new').hidden = open || !canRun
+  $('plan-new').setAttribute('aria-expanded', String(open))
+  if (open) $('plan-brief').focus()
+}
+
+chrome.runtime
+  .sendMessage({ type: 'search-now' })
+  .then((r) => {
+    if (!r?.search) return
+    search = r.search
+    renderPlans()
+  })
+  .catch(() => {})
+
+let draftWatch = null
+
 /// The plans, the one that ran most recently first (never run: last, by name).
 function renderPlans() {
   const order = planOrder()
+  $('plan-new').hidden = !canRun || !$('plan-form').hidden
   $('plans').replaceChildren(
     ...order.map((p) => {
-      const sub = [p.people ? `${p.results} ${p.results === 1 ? 'result' : 'results'}` : '', p.running ? 'Running…' : p.last_run ? 'Ran ' + ago(p.last_run) : 'Not run yet'].filter(Boolean).join(' · ')
-      const b = el('button', { class: 'item plan' + (p.id === planId ? ' on' : '') }, el('div', { class: 'item-name' }, p.name), el('div', { class: 'item-sub' }, sub))
-      b.addEventListener('click', () => pickPlan(p.id, true))
+      const state = p.drafting ? 'Writing the search…' : p.failed ? 'Could not be written' : p.running ? 'Running…' : p.last_run ? 'Ran ' + ago(p.last_run) : 'Not run yet'
+      const mine = search?.planId === p.id && search.note ? search : null
+      const sub = [p.people && !p.drafting ? `${p.results} ${p.results === 1 ? 'result' : 'results'}` : '', state].filter(Boolean).join(' · ')
+      const act = canRun && !p.drafting && !p.failed ? el('button', { class: 'btn sm' + (p.running ? '' : ' primary'), type: 'button' }, p.running ? 'Stop' : 'Run') : null
+      if (act)
+        act.addEventListener('click', (e) => {
+          e.stopPropagation()
+          planAction(p, p.running ? 'stop' : 'run', act)
+        })
+      const b = el('div', { class: 'item plan' + (p.id === planId ? ' on' : ''), role: 'button', tabindex: '0' }, el('div', { class: 'item-head' }, el('div', {}, el('div', { class: 'item-name' }, p.name), el('div', { class: 'item-sub' }, sub)), act && p.linkedin && !p.running ? runSplit(p, act) : act), mine && el('div', { class: 'plan-note' + (mine.state === 'stuck' ? ' stuck' : ''), 'aria-live': 'polite' }, mine.note))
+      b.addEventListener('click', () => pickPlan(p.id, mode !== 'jobs'))
+      b.addEventListener('keydown', (e) => e.target === b && e.key === 'Enter' && pickPlan(p.id, mode !== 'jobs'))
       return b
     }),
   )
   $('plans-empty').hidden = plans.length > 0
+  // A plan being written changes without a run: looked at until it is done.
+  clearTimeout(draftWatch)
+  if (plans.some((p) => p.drafting)) draftWatch = setTimeout(() => loadPlans(true), 4000)
 }
 
 /// The plans in the order the Plans tab shows them.
@@ -406,9 +506,38 @@ async function addSite() {
   renderSites()
 }
 
+// ---- mode: what this browser's panel is for -------------------------------------------
+//
+// Sales (drafting and sending outreach: People, Queue) or Job search (Apply).
+// Kept with this browser (`chrome.storage.local` `mode`), chosen in Settings.
+// It only decides which tabs show: nothing on the server knows of it.
+
+let mode = 'sales'
+
+function paintMode() {
+  const jobs = mode === 'jobs'
+  $('tab-people').hidden = jobs
+  $('tab-queue').hidden = jobs
+  $('tab-apply').hidden = !jobs
+  $('mode-sales').setAttribute('aria-checked', String(!jobs))
+  $('mode-jobs').setAttribute('aria-checked', String(jobs))
+  $('foot').textContent = jobs ? 'Huntwell fills it in. You press Submit — always.' : 'Huntwell fills it in. You press Send — always.'
+}
+
+async function setMode(next) {
+  mode = next === 'jobs' ? 'jobs' : 'sales'
+  await chrome.storage.local.set({ mode })
+  paintMode()
+}
+
 function tab(which) {
   $('settings-view').hidden = which !== 'settings'
+  $('tab-apply').classList.toggle('on', which === 'apply')
+  $('apply-view').hidden = which !== 'apply'
+  // The other modules of the panel (apply.js) draw their own tab when told.
+  document.dispatchEvent(new CustomEvent('hw-tab', { detail: which }))
   if (which === 'settings') {
+    paintMode()
     renderSites()
     chrome.storage.local.get(['sendAs', 'autoFind']).then(({ sendAs, autoFind }) => {
       $('send-as').value = sendAs || ''
@@ -683,6 +812,9 @@ async function show() {
   } catch (e) {
     if (e instanceof SignedOut) return show()
   }
+  mode = (await chrome.storage.local.get('mode')).mode === 'jobs' ? 'jobs' : 'sales'
+  paintMode()
+  if (mode === 'jobs') tab('apply')
   await Promise.all([load(), loadPlans()])
   live()
 }
@@ -798,6 +930,12 @@ $('send-as').addEventListener('keydown', (e) => e.key === 'Enter' && saveSendAs(
 $('site-new').addEventListener('keydown', (e) => e.key === 'Enter' && addSite())
 $('tab-people').addEventListener('click', () => tab('people'))
 $('tab-queue').addEventListener('click', () => tab('queue'))
+$('tab-apply').addEventListener('click', () => tab('apply'))
+$('plan-create').addEventListener('click', createPlan)
+$('plan-new').addEventListener('click', () => planForm(true))
+$('plan-cancel').addEventListener('click', () => planForm(false))
+$('mode-sales').addEventListener('click', () => setMode('sales'))
+$('mode-jobs').addEventListener('click', () => setMode('jobs'))
 const pickOpen = (open) => {
   $('plan-list').hidden = !open
   $('plan-btn').setAttribute('aria-expanded', String(open))
@@ -849,6 +987,12 @@ chrome.runtime.onMessage.addListener((msg) => {
     if (msg.stage === 'gone') working.delete(msg.ref)
     else working.set(msg.ref, { stage: msg.stage, note: msg.note })
     renderPeople()
+    return
+  }
+  if (msg?.type === 'search') {
+    search = { planId: msg.planId, note: msg.note, state: msg.state }
+    if (msg.state === 'on') renderPlans()
+    else loadPlans(true)
     return
   }
   if (msg?.type === 'queue-changed') {

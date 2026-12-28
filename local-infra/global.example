@@ -87,6 +87,12 @@ AWS_COGNITO_SECRET=...
 # HUNTWELL_WEB_SEARCH_CHARGE_USD_PER_1000=5
 # What a Serper search costs us, USD per 1,000 (default 1: its smallest pack).
 # HUNTWELL_SERPER_USD_PER_1000=1
+# The email finder, for workspaces with the "Email finder" module (admin → Users → Modules): NeverBounce confirms
+# the addresses it works out. Only the website needs the key.
+# NEVERBOUNCE_API_KEY=
+# What a check costs us, and what a workspace is charged for one, USD per 1,000 (defaults 8 and 10).
+# HUNTWELL_NEVERBOUNCE_USD_PER_1000=8
+# HUNTWELL_EMAIL_CHECK_CHARGE_USD_PER_1000=10
 # The Jev layer (TypeSafe), for workspaces with the "Jev layer" module (admin → Users → Modules): Jev decides which
 # lookups, search results and pages are worth the model's time.
 # TYPESAFE_API_KEY=

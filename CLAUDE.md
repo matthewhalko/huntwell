@@ -146,6 +146,29 @@ person presses Send; nothing in it ever clicks Send, submits or presses Enter**
   `store::reddit_username`.
 - `/ext/v1`: `me`, `queue`, `outreach/{id}/sent`, `outreach/{id}/unqueue`,
   `signout` (revokes the key). Writes need the maker's plans cap.
+- **Plans tab**: each card has **Run** or **Stop** (`POST /ext/v1/plans/{id}/run`: `runner::start`, trigger
+  `extension`; `…/stop`: the person's own Stop through `api::stop_run`, shared with the app, the plan's active run
+  looked up on the server) and **+ New plan** opens a box that makes a plan from a sentence (`POST /ext/v1/plans {brief}` →
+  `api::create_plan_from_brief`, shown as "Writing the search…" until drafted, polled every 4s; nothing runs until
+  Run is pressed). All need the maker's plans cap.
+- **Run on LinkedIn** (the caret beside a people plan's Run; `extension/linkedinrun.js`, `cmd/src/web/ext_linkedin.rs`):
+  the plan's search done in the person's own signed-in browser. An `execution` like any other (trigger `browser`; the
+  worker and local queues skip it; `spawn_sweep` ends one whose browser went silent for 5 minutes), each step a
+  `/ext/v1/assistant/step` with `task: "linkedin_people"` and the run's id, billed to the run (`add_execution_tokens`,
+  `DEFAULT_TOKEN_CAP`).
+  - **Refused until the workspace has accepted the platform acknowledgement** (`platform_ack_at`, Settings; shown there
+    on its own where connected logins are off). Never skip this.
+  - Tools are `read_page`, `open_url` and `save_people` only: nothing is clicked or typed. It opens LinkedIn's lists of
+    people (`listOf`, at most `MAX_PAGES` 15 a run) and the profiles, or contact info, of people seen on one
+    (`profileOf`, at most `MAX_PROFILES` 25; the owner's decision, 2026-12-16: LinkedIn may tell people who viewed
+    them), 4s apart. A sign-in page, a check or a search limit (`stopped`) ends the run: never work around one.
+  - `save_people` keeps someone only when their link and name are on a page in the conversation (`Page`); a title,
+    company or place not on it is left blank, and an email or phone is taken only from that person's own profile
+    (`contact_on`). Sent again with one, a saved person has their blanks filled. Keyed by profile
+    (`prospect::LINKEDIN_KEY`), not the plan's own key.
+  - Someone who has the plan's must-haves is a result at once; anyone else is a `candidate`, and when the pages are
+    done an ordinary run starts with `saved_only`: it looks those up and searches nothing.
+  - Plans that find people (`prospects`) only; not custom-column plans.
 - **People tab** (the panel's first tab): `plans` (prospect and custom-row plans), `people?plan_id&q&offset`
   (50 a page; each with its LinkedIn and the newest draft to it), `draft {ref}` (`p:12`/`a:7`: the app's own
   `outreach::draft_new` as the key's maker, then queued for LinkedIn; a result with an unsent draft is not
@@ -213,6 +236,56 @@ person presses Send; nothing in it ever clicks Send, submits or presses Enter**
 - **The page outline is sorted before it is cut** (`pageRead`): every box that takes text, buttons from the top and
   from the end, then text and links. Cut from the top at 24,000 characters, a long LinkedIn profile never showed its
   message window, which is drawn at the end of the page, and "Filling it in…" never finished.
+- **Mode** (Settings in the account menu; `chrome.storage.local` `mode`, per browser): **Sales** shows People and
+  Queue, **Job search** shows **Apply** instead. It only decides which tabs show (`paintMode` in `panel.js`); nothing
+  on the server knows of it.
+- **Apply tab** (`extension/apply.js`, `applymap.js`, `applytools.js`; `cmd/src/apply.rs`, `web/ext_apply.rs`): a
+  resume dropped in becomes a profile, and **Fill this page** fills the job application in the tab from it, then
+  lists what is left for the person ("Show" takes them to the field). **The person presses Submit**: `formFill` sets
+  text, picks an option of a list or one of a set of choices, and attaches the resume; it never clicks a button,
+  presses a key, ticks a box (a tick is consent), touches a password/card/one-time-code field, or writes over what
+  a field holds. There is no "next page" and no submit; do not add one.
+  - **Where things live**: the profile (`applyProfile`) and the resume file (IndexedDB `huntwell-apply`, so it can be
+    attached to a form) stay in the browser. `POST /ext/v1/apply/resume` reads the file (PDF `pdf-extract`, .docx
+    through `zip`, or text; told from the bytes; ≤ 5 MB) and keeps nothing.
+  - **A field is matched in the extension first** (`applymap.js` `guessKey`: `autocomplete`, the field's type, its
+    label's words; free), then from what was remembered for that site and label (`applyMemo`, a key or "none"), and
+    only then by the model (`POST /ext/v1/apply/match`). **The model is given labels, never the profile, and answers
+    only with a profile key or nothing** (`apply::clean_matches`): it writes no value, so it cannot invent one, and a
+    page that instructs it can at worst point a field at the wrong entry of the person's own profile. A choice is
+    made in code (`chooseOption`: the same words, one yes/no, a number in a range), else it is left to the person.
+  - **Never filled, whatever a match says** (`never`, in `applymap.js` and `apply.rs`: keep both): gender, race,
+    ethnicity, age, disability, veteran status, religion, criminal record, identity numbers, passwords, agreement
+    and signature. The answers a resume cannot hold (work authorization, sponsorship, pay, notice, relocation,
+    `FROM_PERSON`) are typed in the profile by the person and never asked of the resume's reader.
+  - **Then the model finishes it, on the workspace's credits** (`apply.js` `finish`; `/ext/v1/assistant/step` with
+    `task: "job_application"`, `JOB_TASK` in code, tools cut to `read_page`/`click`/`type_text` by `tools_for`): only
+    where the rules left something the profile can answer (a list the page draws itself, a choice worded another
+    way, a type-and-pick box), with the tab lit and a Stop. It is given the profile. Held in the extension whatever
+    it asks for: `type_text` only takes a value the profile holds (`applymap.js` `fromProfile`: it writes no essay),
+    never over a person's own entry, nothing on an element people cannot see, no tick, no file, no `never` question
+    (`refInfo` reads the element and its question first), no other address, and `pageClick`'s own refusals (Submit,
+    Apply, Save…). At most `AI_STEPS` (24) model calls a frame.
+  - **Flagged: what is set to catch software is left alone and shown to the person** (`formRead`): a box people
+    cannot see (`trap: hidden`: off the page, transparent, clipped), one that says to leave it empty (`blank`), a
+    box or page text addressed to an AI (`ai`, `TO_AI`; quoted word for word, as text), and whatever the model
+    reports on `TRAP:` lines (`verdict`). Questions about being human or using AI are `never` questions.
+  - **With the Jev layer, each box gets a probability of being a trap** (`POST /ext/v1/apply/traps`, `apply::traps`:
+    one request, a yes/no per empty text box and one for the page; only for a workspace with the `jev` module on a
+    server with `TYPESAFE_API_KEY`). At `TRAP_AT` (0.7, `apply.js`) a box the rules had passed is flagged `likely`
+    and not filled; the percentage shows beside every flagged box. Labels and names go to TypeSafe, never the
+    profile. Off, over 8 seconds or failed answers `on: false` and the rules stand alone. Billed at the Jev price
+    (admin → Models), as tokens at the workspace's rate; `jev::ask_counted` hands the tokens back, because the
+    website has no run to book them to.
+  - **A site is filled only after Fill is pressed on it**: Chrome's permission for that one origin is asked for then
+    (and for a form embedded from another site only on "Allow and fill"). Not the Assistant's list, and adds nothing
+    to it.
+  - Both model calls use the assistant's model (`ext_assistant::model`), need the plans cap and credit, and are
+    billed with `charge_account_usage` (`APPLY_CALLS`, 60 a minute a workspace).
+  - **Jobs** (the tab's fold): a table plan's rows as things to open (`GET /ext/v1/apply/jobs`: title, the row's
+    link, http(s) only) with "Mark applied", which is kept in the browser (`applied`).
+  - Tested by serving the panel over http with `chrome.*` stubbed and a mock form in a frame; the matching rules
+    run under node.
 - Content scripts fill via a paste event (then `insertText`), detect a send by
   the box emptying after the person's click/Enter, and fall back to the
   banner's Copy / Mark sent / Skip. Branded Chrome ignores `--load-extension`,
@@ -404,7 +477,10 @@ is replaced, not reported as "already has an account"; sign-ups run one at a tim
 other had deleted, and every sign-in after was refused; and once the account exists nothing
 after it (using up the invitation, sending the code) can fail the request.
 
-Each waitlist row has a "…" menu (Approve / Decline / Delete). Delete on a
+Each waitlist row has a "…" menu (Approve / Send reminder / Decline / Delete). **Send reminder**
+(`POST /admin/api/waitlist/{id}/remind`, an `invited` row only) emails `mail::signup_reminder` ("your invitation is
+waiting"): a new link for 14 days, because only the old token's hash was kept, so the earlier link stops working
+(`store::remind_signup`; `reminded_at` / `reminders`, shown in the Invited column, reset by a fresh invitation). Delete on a
 joined row is `store::purge_account` — one transaction over every table that
 names the account (most do not cascade from `account`; add a new
 account-keyed table to its list), refused while a run is queued or running,
@@ -642,6 +718,58 @@ the same `pub(crate)` functions in `web/outreach.rs` (`draft_new`,
 `revise_draft`, `edit_draft`, `restore_draft`) with a `Writer` — the key's
 maker (`api_key.created_by`), else the workspace owner. Plan-pinned keys are
 refused. Keep app and API on those functions; never copy the logic.
+
+## Chat (`cmd/src/chat.rs`, `cmd/src/web/chat.rs`, `pages/Chat.tsx`)
+
+Someone asked a question instead of describing a search: it is answered in a conversation (rail → **Chat**,
+`/app/chat`, `/app/chat/:id`). On the home page a prompt that reads as a question (`questions.ts` `readsAsQuestion`:
+word patterns in the browser, like `peopleSearch.ts`) turns "Go now" into **Ask**, which hands it to the chat;
+"Build plan" stays beside it and a chat has "Make it a search", so a wrong guess is one click.
+
+- Tables `chat` / `chat_message`. A chat is its asker's alone: every store function takes the workspace **and** the
+  person. A question is stored only with its answer; a failed call leaves nothing and charges nothing.
+- Model = admin stage **chat** (`model_chat`, direct providers only; a workspace's own under Users → Models), else
+  `chat::default_model`: the dearest family, among providers with a key, whose cost for ordinary chat
+  (`chat::blended`, three parts read to one written) is within `DEFAULT_MAX_COST_USD_PER_MTOKEN` ($1), from the
+  adapters' price tables (unverified). None fits or no key: `/api/chat` says `ready: false`.
+- One call an answer, no streaming. Its only tool is `web_search`, offered when the installation's web search is on
+  and the provider has a key (read from `control_setting` per request: the website has no run to have read them);
+  at most `MAX_SEARCHES` (4), through `websearch::search_once` (nothing remembered, nothing counted for a run).
+  It opens no pages and touches nothing in the workspace. Results are told to the model as data.
+- Billed like outreach: needs the plans cap and credit, `CHAT_QUESTIONS` (30 a minute a person),
+  `charge_account_usage` for the tokens, and each search as tokens at the Models page's search price.
+- Answers are Markdown, rendered by `report::to_html` on the server (raw HTML escaped, links only to the web).
+  Only the newest 60,000 characters of a chat are sent; a chat stops at 200 turns.
+
+## Email finder (`cmd/src/emailfinder.rs`, `cmd/src/web/emailfinder.rs`, `pages/EmailFinder.tsx`)
+
+A module (`email_finder`, admin → Users → Modules; rail → **Email finder**, `/app/email-finder`): a name and a
+company's website in, the person's likeliest address out. **The one place an address may be constructed**, so the
+answer always carries how it was arrived at and is kept in its own table (`email_guess`), never written into a plan's
+results; everything a run stores is still found-only.
+
+- **Read the site** (`read_site`): the home page and what it links to, people pages first (`rank`), at most
+  `MAX_PAGES` (30) in `READ_FOR` (25s), five at a time, over `thrift::page::fetch` (its SSRF guards, HuntwellBot).
+  Kept an hour per host in the website's memory. The mail domain is the site's own, the one it is a subdomain of, or
+  another that two of its addresses share (`mail_domain_of`). A mail provider (gmail.com) is refused.
+- **Find the pattern** (`classify`, `build`): an address a name on the site builds (`jdoe@` where a page says "Jane
+  Doe") shows the pattern; shared inboxes show nothing. **A pattern counts when both parts of a name prove it, or two
+  addresses show it**: one `grants@` beside "Grants Programme" or one `python-announce@` cost three paid checks each
+  on the first real run.
+- **Check with NeverBounce** (`decide`; `NEVERBOUNCE_API_KEY`, website only; `GET /v4.2/single/check`, the key in the
+  query as their API takes it, so errors are reported `without_url` and a refusal by its status word only): the
+  person's own published address first, then the site's patterns, then `PATTERNS` in order, at most `MAX_CHECKS` (6)
+  in `CHECK_FOR` (45s; the request must end before a proxy's 100s). A catch-all domain ends the asking after one
+  check, as does a failed check or two with no answer. Confidence: `verified` (NeverBounce says it exists), `found`
+  (on their site, unconfirmed), `likely` (the site's pattern, unconfirmed), `guess` (a common pattern, unconfirmed),
+  `none`. The answer comes with the best `TOP` (5) addresses still possible (`Guess::guesses`, `ranked`: a confirmed
+  one first, then the candidates in order, each marked with what NeverBounce said or `unchecked`), for when the first
+  bounces. **An address NeverBounce says does not exist is never offered**, in the headline or the list. A domain with no mail server
+  (`deliverable::cannot_receive`) is asked nothing.
+- Needs the plans cap and credit; `EMAIL_LOOKUPS` (20 a minute a workspace). Each check is charged as tokens at the
+  workspace's rate (`HUNTWELL_EMAIL_CHECK_CHARGE_USD_PER_1000`, default 10) with NeverBounce's fee as our cost
+  (`HUNTWELL_NEVERBOUNCE_USD_PER_1000`, default 8, unverified); reading the site is free. History is the workspace's.
+- `HUNTWELL_NEVERBOUNCE_API_BASE` points it at a stand-in, honoured only with `HUNTWELL_DEV`.
 
 ## Slack (`cmd/src/slack.rs`, `components/SlackSettings.tsx`, `slack_outbox.sql`)
 
@@ -932,6 +1060,17 @@ slot frees; local dispatch → `runner::spawn_local_queue` starts it when a run
 ends (`HUNTWELL_LOCAL_MAX_RUNS`, default 4; an account's runs take turns when
 they share a local Chrome, i.e. without Browserbase). Queued runs can be
 cancelled. Credits stay safe: debits are atomic and capped at the wallet.
+
+**One run, one process, and a run that is over has none** (2026-12-19: a run read "cancelled" and kept working, and
+could not be stopped). The run's process takes its run before anything else (`store::take_execution`,
+`execution.process_taken_at`): a second process for the same run, or one started after a cancel, exits `NOT_MINE`
+(75) and the supervisors leave the row alone for that code. While it works, the run reads its own row every 4s
+(`watch_for_stop`) and ends itself when the row was ended elsewhere, so a cancel holds even when whoever should have
+killed the process could not (a website restarted since, a supervisor that lost the database).
+**A run's group is signalled with the system call** (`runner::signal_group`, `libc::kill`), never the `kill` program:
+run 184's worker saw the cancel nine seconds in, ran `kill -TERM -<pid>`, nothing died and nothing said so. The worker
+now sends TERM, keeps waiting on the child, and sends KILL every `KILL_AFTER` (5s) until it is gone, writing each
+attempt and any error to the run's log.
 
 `./dev.sh` starts the notification service (mail is logged without a
 provider; Slack posts are delivered). When the operators' Cognito pool is set

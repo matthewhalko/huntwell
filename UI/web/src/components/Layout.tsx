@@ -43,6 +43,15 @@ const allLinks: { to: string; label: string; end?: boolean; module?: string; adv
     ),
   },
   {
+    to: '/app/chat',
+    label: 'Chat',
+    ico: (
+      <Ico>
+        <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z" />
+      </Ico>
+    ),
+  },
+  {
     to: '/app/executions',
     label: 'History',
     ico: (
@@ -75,6 +84,18 @@ const allLinks: { to: string; label: string; end?: boolean; module?: string; adv
         <circle cx="9" cy="7" r="4" />
         <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
         <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+      </Ico>
+    ),
+  },
+  {
+    to: '/app/email-finder',
+    label: 'Email finder',
+    // Only for a workspace an operator switched the module on for.
+    module: 'email_finder',
+    ico: (
+      <Ico>
+        <rect x="3" y="5" width="18" height="14" rx="2" />
+        <path d="m3 7 9 6 9-6" />
       </Ico>
     ),
   },

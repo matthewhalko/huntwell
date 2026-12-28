@@ -248,6 +248,10 @@ pub fn same_person(a: &str, b: &str) -> bool {
 /// key already carries it (an individual plan's `person_key`).
 pub fn person_key(sc: &SourceConfig, key: &str, name: &str) -> String {
     let slug = name_slug(name);
+    // A LinkedIn profile is one person's already.
+    if key.starts_with(crate::prospect::LINKEDIN_KEY_PREFIX) {
+        return key.to_string();
+    }
     if slug.is_empty() || !(per_person(sc) || is_free_mail_domain(key)) || key.to_lowercase().contains(&slug) {
         return key.to_string();
     }

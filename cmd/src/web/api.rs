@@ -32,6 +32,8 @@ pub fn router() -> Router<App> {
         .merge(super::contacts::routes())
         .merge(super::extension::routes())
         .merge(super::support::routes())
+        .merge(super::chat::routes())
+        .merge(super::emailfinder::routes())
         .merge(overview_routes())
         .merge(plans_routes())
         .merge(runs_routes())
@@ -1597,14 +1599,24 @@ async fn get_execution(State(state): State<App>, AuthUser(acc): AuthUser, Path(i
 
 async fn cancel_execution(State(state): State<App>, AuthUser(acc): AuthUser, Path(id): Path<i64>) -> Result<Json<Value>, ApiError> {
     require_cap(&state, &acc, store::CAP_PLANS).await?;
-    let run = store::get_execution(&state.db, acc.tenant(), id).await?.ok_or_else(|| not_found("run not found"))?;
-    let stopped = runner::cancel(&state, acc.tenant(), id).await?;
-    if !stopped && matches!(run.status.as_str(), "queued" | "running") {
-        // Not in this server's table (a previous server started it) — the
-        // row is all we can fix.
-        store::finish_execution(&state.db, id, "cancelled", Some(130)).await?;
+    if !stop_run(&state, acc.tenant(), id).await? {
+        return Err(not_found("run not found"));
     }
     Ok(Json(json!({"ok": true})))
+}
+
+/// The person's own Stop, for the app and the Chrome panel alike. False when
+/// the workspace has no such run.
+pub(crate) async fn stop_run(state: &App, workspace: i64, id: i64) -> anyhow::Result<bool> {
+    let Some(run) = store::get_execution(&state.db, workspace, id).await? else { return Ok(false) };
+    let stopped = runner::cancel(state, workspace, id).await?;
+    if !stopped && matches!(run.status.as_str(), "queued" | "running") {
+        // Not in this server's table (a previous server started it) — the
+        // row is all we can fix. The flag too: a worker that has it kills it.
+        store::request_execution_cancel(&state.db, id).await?;
+        store::finish_execution(&state.db, id, "cancelled", Some(130)).await?;
+    }
+    Ok(true)
 }
 
 #[derive(Deserialize)]

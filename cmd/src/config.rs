@@ -131,6 +131,8 @@ fn settable(key: &str) -> bool {
                 | "SERPER_API_KEY"
                 // Jev, the check before a lookup (jev.rs).
                 | "TYPESAFE_API_KEY"
+                // NeverBounce, the email finder's check (emailfinder.rs).
+                | "NEVERBOUNCE_API_KEY"
         )
 }
 

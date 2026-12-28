@@ -197,6 +197,14 @@ pub fn choice_q(question: &str, options: &[(String, String)]) -> Value {
 /// can come back as words). The answers, keyed as the questions were. The
 /// tokens it read are counted for the run to book ([`take_tokens`]).
 pub async fn ask(state: Value, questions: serde_json::Map<String, Value>) -> Result<Value> {
+    let (answers, tokens) = ask_counted(state, questions).await?;
+    TOKENS.fetch_add(tokens, Ordering::SeqCst);
+    Ok(answers)
+}
+
+/// [`ask`], with the tokens it read handed back instead of counted for a
+/// run: for the website, which serves everyone and has no run to book them to.
+pub async fn ask_counted(state: Value, questions: serde_json::Map<String, Value>) -> Result<(Value, i64)> {
     let Some(key) = crate::config::get(KEY).filter(|k| !k.trim().is_empty()) else { bail!("{KEY} is not set") };
     let reply = client()
         .post(format!("{}/v1/systemone", base()))
@@ -212,9 +220,8 @@ pub async fn ask(state: Value, questions: serde_json::Map<String, Value>) -> Res
     }
     let body: Value = reply.json().await.context("read Jev's answer")?;
     let tokens = body.pointer("/usage/input_tokens").and_then(Value::as_i64).unwrap_or(0).max(0);
-    TOKENS.fetch_add(tokens, Ordering::SeqCst);
     match body.get("answers") {
-        Some(a) if a.is_object() => Ok(a.clone()),
+        Some(a) if a.is_object() => Ok((a.clone(), tokens)),
         _ => bail!("Jev's answer carried no answers"),
     }
 }

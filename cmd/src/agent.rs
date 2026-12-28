@@ -93,7 +93,7 @@ pub fn normalize_model(raw: &str) -> Option<String> {
 /// over huge pages, an enrichment is one short page per row, and drafting is a
 /// text-only call somebody is watching a spinner through. They have different
 /// right answers, and the bill is dominated by the first.
-pub const STAGES: [(&str, &str); 6] = [
+pub const STAGES: [(&str, &str); 7] = [
     ("draft", "model_draft"),
     ("scrape", "model_scrape"),
     ("enrich", "model_enrich"),
@@ -105,6 +105,9 @@ pub const STAGES: [(&str, &str); 6] = [
     // call that finds a message box the scripts could not. Tool calls over
     // page outlines, so it wants a model that is good at that. Direct only.
     ("assistant", "model_assistant"),
+    // The app's chat: someone asked a question instead of describing a
+    // search. One call an answer (a few when it searches). Direct only.
+    ("chat", "model_chat"),
 ];
 
 /// The kinds of plan a model can be chosen for separately: (id, name). The

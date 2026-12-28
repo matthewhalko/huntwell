@@ -54,6 +54,10 @@ pub struct RunArgs {
     /// Set by "Continue anyway" on a run that stopped early.
     #[serde(default)]
     pub keep_going: bool,
+    /// Only look up the people already saved as candidates; search nothing.
+    /// What follows a LinkedIn run in the browser (`web/ext_linkedin.rs`).
+    #[serde(default)]
+    pub saved_only: bool,
 }
 
 /// The most billable tokens a run spends when nobody set a limit: about $5 at
@@ -82,13 +86,33 @@ fn watch_for_stop(db: &Db, execution_id: i64) -> tokio::task::JoinHandle<()> {
     let db = db.clone();
     tokio::spawn(async move {
         loop {
+            // Ended by someone else (a cancel, the reaper) while this process is
+            // still working: whoever should have killed it could not (a website
+            // restarted since it began, a supervisor that lost the database), and
+            // a run nobody can stop spends until its limit. It ends itself.
+            if store::execution_ended_elsewhere(&db, execution_id).await {
+                println!("[stop] this run was ended elsewhere: stopping");
+                browser::stop_for_run();
+                let _ = tokio::task::spawn_blocking(crate::browserbase::stop_blocking).await;
+                std::process::exit(130);
+            }
             if store::execution_stop_requested(&db, execution_id).await {
                 OPERATOR_STOP.store(true, std::sync::atomic::Ordering::Relaxed);
                 crate::agent::trip_budget();
                 println!("[stop] asked to stop — finishing up and keeping what it found");
-                return;
+                break;
             }
             tokio::time::sleep(STOP_POLL).await;
+        }
+        // Still finishing up after a Stop: a cancel must reach it all the same.
+        loop {
+            tokio::time::sleep(STOP_POLL).await;
+            if store::execution_ended_elsewhere(&db, execution_id).await {
+                println!("[stop] this run was ended elsewhere: stopping");
+                browser::stop_for_run();
+                let _ = tokio::task::spawn_blocking(crate::browserbase::stop_blocking).await;
+                std::process::exit(130);
+            }
         }
     })
 }
@@ -213,6 +237,7 @@ struct RuntimeOpts {
     restart: bool,
     agent: AgentOpts,
     progress: Level,
+    saved_only: bool,
 }
 
 fn short_hash(h: &str) -> String {
@@ -243,6 +268,10 @@ pub fn mapping_from_config(sc: &SourceConfig) -> Mapping {
     }
 }
 
+/// The exit code of a run process that did not take its run
+/// (`store::take_execution`): whoever started it leaves the run's row alone.
+pub const NOT_MINE: i32 = 75;
+
 /// Entry point for `huntwell run --execution-id N`. Returns the process exit code.
 pub async fn execution_by_id(db: &Db, execution_id: i64) -> i32 {
     let run = match store::get_execution_unscoped(db, execution_id).await {
@@ -256,6 +285,19 @@ pub async fn execution_by_id(db: &Db, execution_id: i64) -> i32 {
             return 2;
         }
     };
+    // One run, one process, and none for a run already over. Before anything
+    // else, so a process that should not be here touches nothing.
+    match store::take_execution(db, execution_id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            eprintln!("run {execution_id} is over or another process has it: not started here");
+            return NOT_MINE;
+        }
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            return NOT_MINE;
+        }
+    }
     let sc = match store::get_plan_unscoped(db, run.plan_id).await {
         Ok(Some(p)) => p,
         _ => {
@@ -427,7 +469,7 @@ pub async fn execution_by_id(db: &Db, execution_id: i64) -> i32 {
 /// the plan's Slack channel. Slack is only queued here — the notification
 /// service renders the post from this run's rows and sends it, because the
 /// webhook is sealed with a key this process (on a worker VM) does not have.
-async fn announce_new(db: &Db, sc: &SourceConfig, run: &store::ExecutionRecord, new: i64) {
+pub(crate) async fn announce_new(db: &Db, sc: &SourceConfig, run: &store::ExecutionRecord, new: i64) {
     if new <= 0 {
         return;
     }
@@ -551,6 +593,7 @@ async fn execute(db: &Db, run: &store::ExecutionRecord, sc: &SourceConfig, args:
             model: model.and_then(|m| crate::agent::normalize_model(&m)),
         },
         progress: Level::parse(&args.progress).unwrap_or(Level::Normal),
+        saved_only: args.saved_only,
     };
 
     guard::set_nav_allowlist(guard::split_hosts(&sc.allow_hosts));
@@ -1048,6 +1091,12 @@ async fn run_pipeline(db: &Db, sc: &SourceConfig, initial_seed: &Ctx, opts: Runt
         anyhow::bail!("{why}");
     }
     let kind = sc.kind_of();
+    if opts.saved_only && kind == store::PlanKind::Prospects {
+        let carried = saved_candidates(db, sc).await;
+        println!("  → looking up {} people already found; no search", carried.len());
+        let wanted = (opts.target_prospects > 0).then_some(opts.target_prospects);
+        return keep_prospects(db, sc, &mapping, initial_seed, &opts, carried, wanted, &[], 0).await;
+    }
     // A report is one document, not an accumulation: the agent does all its
     // searching inside a single call, so extra iterations would only rewrite
     // the same page. The row kinds keep the learn-mode loop.
@@ -2940,7 +2989,7 @@ async fn known_elsewhere(db: &Db, sc: &SourceConfig, p: &prospect::Prospect) -> 
 
 /// What a saved row has to match to be looked up: the plan as it searches
 /// and collects now.
-fn plan_shape(sc: &SourceConfig) -> String {
+pub(crate) fn plan_shape(sc: &SourceConfig) -> String {
     crate::sha1_hex(&format!("{}\n{}\n{}", sc.kind, sc.scrape_prompt.trim(), sc.fields_schema_json.trim()))
 }
 
@@ -2958,7 +3007,7 @@ async fn saved_candidates(db: &Db, sc: &SourceConfig) -> Vec<Ctx> {
 /// found under. A later run may be searching under different ones (another
 /// city, another segment), and a row read back against those would be keyed,
 /// located and looked up as though it had been found there.
-fn saved_row(seed: &Ctx, row: &Ctx) -> Value {
+pub(crate) fn saved_row(seed: &Ctx, row: &Ctx) -> Value {
     let mut out: serde_json::Map<String, Value> = seed.iter().filter(|(k, _)| !k.starts_with('_')).map(|(k, v)| (k.clone(), v.clone())).collect();
     for (k, v) in row {
         out.insert(k.clone(), v.clone());

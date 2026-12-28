@@ -101,6 +101,7 @@ pub fn router(state: Admin) -> Router {
             .route("/admin/api/schedule", get(schedule))
             .route("/admin/api/waitlist/invite", post(invite_signup))
             .route("/admin/api/waitlist/{id}/approve", post(approve_waitlist))
+            .route("/admin/api/waitlist/{id}/remind", post(remind_waitlist))
             .route("/admin/api/waitlist/{id}/decline", post(decline_waitlist))
             .route("/admin/api/waitlist/{id}/credit", axum::routing::put(put_signup_credit))
             .route("/admin/api/waitlist/{id}", axum::routing::delete(delete_waitlist))
@@ -870,7 +871,7 @@ async fn check_stage_model(stage: &str, value: &str) -> Result<(), ApiError> {
         crate::llm::Engine::Direct { .. } => crate::llm::for_model(value).map(|_| ()),
         // Outreach and the assistant are one call from the website; the Cursor
         // CLI cannot answer it, so a Cursor id there would switch them off.
-        crate::llm::Engine::Cursor { .. } if matches!(stage, "outreach" | "assistant") => {
+        crate::llm::Engine::Cursor { .. } if matches!(stage, "outreach" | "assistant" | "chat") => {
             Err(format!("{value} is a Cursor model; {stage} needs a provider model (provider:model)"))
         }
         crate::llm::Engine::Cursor { .. } => Ok(()),
@@ -1608,6 +1609,15 @@ async fn put_signup_credit(State(state): State<Admin>, headers: HeaderMap, Path(
     Ok(Json(json!({ "ok": true })))
 }
 
+/// Where an invitation link points. Without the website's address there is
+/// nothing to link to; say so rather than email someone a link that goes nowhere.
+fn invite_link_base() -> Result<String, ApiError> {
+    crate::config::get("HUNTWELL_PUBLIC_URL")
+        .map(|b| b.trim().trim_end_matches('/').to_string())
+        .filter(|b| !b.is_empty())
+        .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "set HUNTWELL_PUBLIC_URL for the admin so invitation links know where the website is".into()))
+}
+
 /// Issue a fresh invitation to `email` — replacing any earlier link — and
 /// queue the email. Shared by "Invite someone", Approve and Resend.
 async fn send_signup_invite(state: &Admin, who: &str, email: &str, name: &str) -> Result<Json<Value>, ApiError> {
@@ -1620,12 +1630,7 @@ async fn send_signup_invite(state: &Admin, who: &str, email: &str, name: &str) -
     if name.chars().count() > 80 || name.chars().any(char::is_control) {
         return Err(bad("the name must be under 80 characters, on one line"));
     }
-    // Without the website's address there is nothing to link to; say so
-    // rather than email someone a link that goes nowhere.
-    let base = crate::config::get("HUNTWELL_PUBLIC_URL")
-        .map(|b| b.trim().trim_end_matches('/').to_string())
-        .filter(|b| !b.is_empty())
-        .ok_or_else(|| bad("set HUNTWELL_PUBLIC_URL for the admin so invitation links know where the website is"))?;
+    let base = invite_link_base()?;
     let token = store::new_invite_token();
     let row = store::invite_to_signup(&state.db, &email, name, who, &store::sha256_hex(&token), store::SIGNUP_INVITE_DAYS)
         .await
@@ -1661,6 +1666,30 @@ async fn approve_waitlist(State(state): State<Admin>, headers: HeaderMap, Path(i
     let who = require(&state, &headers).await?;
     let row = store::get_waitlist(&state.db, id).await.map_err(internal)?.ok_or(ApiError(StatusCode::NOT_FOUND, "no such request".into()))?;
     send_signup_invite(&state, &who, &row.email, &row.name).await
+}
+
+/// Remind an invited person that their invitation is waiting. The email
+/// carries a new link (only the old one's hash was kept), so the earlier one
+/// stops working; their promised credit and everything else stay as they are.
+async fn remind_waitlist(State(state): State<Admin>, headers: HeaderMap, Path(id): Path<i64>) -> Result<Json<Value>, ApiError> {
+    let who = require(&state, &headers).await?;
+    let base = invite_link_base()?;
+    let token = store::new_invite_token();
+    let row = store::remind_signup(&state.db, id, &store::sha256_hex(&token), store::SIGNUP_INVITE_DAYS)
+        .await
+        .map_err(internal)?
+        .ok_or(ApiError(StatusCode::CONFLICT, "only someone with an open invitation can be reminded".into()))?;
+    let link = format!("{base}/signup?invite={token}");
+    let msg = crate::mail::signup_reminder(&row.name, &link, store::SIGNUP_INVITE_DAYS);
+    let emailed = match store::queue_mail(&state.db, None, &row.email, "signup_reminder", &msg).await {
+        Ok(_) => true,
+        Err(e) => {
+            tracing::warn!("reminder for {} not queued: {e:#}", row.email);
+            false
+        }
+    };
+    tracing::info!(operator = %who, email = %row.email, reminders = row.reminders, "sign-up reminder sent");
+    Ok(Json(json!({ "ok": true, "row": row, "link": link, "emailed": emailed, "reminder": true })))
 }
 
 async fn decline_waitlist(State(state): State<Admin>, headers: HeaderMap, Path(id): Path<i64>) -> Result<Json<Value>, ApiError> {

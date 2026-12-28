@@ -1566,9 +1566,10 @@ function initWaitlist(){
       valueFormatter:p=>p.value||'—'},
     {field:'requested_at',headerName:'Asked',width:130,
       valueFormatter:p=>since(p.value),tooltipValueGetter:p=>p.value?new Date(p.value).toLocaleString():''},
-    {field:'invited_at',headerName:'Invited',width:150,
-      valueFormatter:p=>p.value?since(p.value)+(p.data.invited_by?' · '+p.data.invited_by.split('@')[0]:''):'—',
+    {field:'invited_at',headerName:'Invited',width:210,
+      valueFormatter:p=>p.value?since(p.value)+(p.data.reminded_at&&p.data.status==='invited'?' · reminded '+since(p.data.reminded_at):p.data.invited_by?' · '+p.data.invited_by.split('@')[0]:''):'—',
       tooltipValueGetter:p=>p.value?`${new Date(p.value).toLocaleString()} by ${p.data.invited_by}`
+        +(p.data.reminded_at?` · reminded ${Number(p.data.reminders)||1}×, last ${new Date(p.data.reminded_at).toLocaleString()}`:'')
         +(p.data.invite_expires_at?` · link expires ${new Date(p.data.invite_expires_at).toLocaleString()}`:''):''},
     {field:'joined_at',headerName:'Joined',width:120,valueFormatter:p=>since(p.value)},
     {field:'signup_credit_usd',headerName:'Sign-up credit',width:150,
@@ -1598,7 +1599,7 @@ function since(iso){if(!iso)return '—';const h=(Date.now()-new Date(iso).getTi
   return h<24?ago(iso):Math.floor(h/24)+'d ago'}
 function invitedNote(r){
   const link=esc(r.link);
-  return `${r.emailed?`Invitation emailed to <b>${esc(r.row.email)}</b>.`:`<b>The email could not be queued</b> — send ${esc(r.row.email)} this link yourself.`}
+  return `${r.emailed?`${r.reminder?'Reminder':'Invitation'} emailed to <b>${esc(r.row.email)}</b>.`:`<b>The email could not be queued</b> — send ${esc(r.row.email)} this link yourself.`}
     <div class="row" style="margin-top:.5rem;gap:.4rem"><input class="mono" readonly value="${link}" style="flex:1;min-width:0" onclick="this.select()">
     <button class="sm" onclick="navigator.clipboard.writeText(this.previousElementSibling.value).then(()=>this.textContent='Copied')">Copy link</button></div>
     <div class="muted" style="font-size:.78rem;margin-top:.3rem">Works once, for that address only. Sending again replaces it.</div>`}
@@ -1613,6 +1614,11 @@ async function inviteSomeone(){
 async function approveWaitlist(id,resend){
   if(resend&&!confirm('Send a new invitation? The link they already have stops working.'))return;
   try{const r=await api('POST',`/admin/api/waitlist/${id}/approve`);showWlNote(invitedNote(r));loadWaitlist()}
+  catch(e){showWlNote(errText(e),true)}}
+async function remindWaitlist(id){
+  const d=WL_ROWS[id];if(!d)return;
+  if(!confirm(`Email ${d.email} a reminder that their invitation is waiting? It carries a new link; the one they already have stops working.`+(d.reminded_at?`\n\nLast reminded ${since(d.reminded_at)}.`:'')))return;
+  try{const r=await api('POST',`/admin/api/waitlist/${id}/remind`);showWlNote(invitedNote(r));loadWaitlist()}
   catch(e){showWlNote(errText(e),true)}}
 // ---- free credit ----
 let ACCOUNTS={},CREDIT_ID=null;
@@ -1648,6 +1654,8 @@ function wlMenu(btn,id){
   item(d.status==='invited'?'Resend invitation':d.status==='declined'?'Invite anyway':'Approve',
     ()=>approveWaitlist(id,d.status==='invited'),
     {disabled:joined,title:joined?'Already has an account':d.status==='invited'?'A new link; the old one stops working':''});
+  item('Send reminder',()=>remindWaitlist(id),
+    {disabled:d.status!=='invited',title:d.status==='invited'?'An email saying their invitation is waiting, with a new link':joined?'Already has an account':'Not invited yet'});
   item(d.signup_credit_usd?'Change sign-up credit…':'Credit on sign-up…',()=>setSignupCredit(id),
     {disabled:!!d.signup_credit_applied_at,title:d.signup_credit_applied_at?'Already added. Use Credits on their account to add more':'Free credit added a minute after their account is verified'});
   item('Decline',()=>declineWaitlist(id),
@@ -1818,7 +1826,8 @@ const STAGE_HELP={draft:'Writes the plan from the brief. On the critical path of
   enrich:'Fills a row in from its own page. One short page per row.',
   planner:'Proposes the next search when learn mode is on. Small and occasional.',
   outreach:'Drafts cold outreach emails in the app and API, one short call each. Needs a direct provider (provider:model). Empty uses the newest Claude Sonnet, which needs the Anthropic key.',
-  assistant:'Huntwell for Chrome: the assistant that works on the open tab, and finding a message box the extension could not. Tool calls over page outlines. Needs a direct provider (provider:model). Empty uses the outreach model.'};
+  assistant:'Huntwell for Chrome: the assistant that works on the open tab, and finding a message box the extension could not. Tool calls over page outlines. Needs a direct provider (provider:model). Empty uses the outreach model.',
+  chat:'The app\'s chat, for someone who asks a question instead of describing a search. Needs a direct provider (provider:model). Empty uses the best model that costs us at most $1 per million tokens of chat.'};
 // What a plan's stages are called in the "by kind of plan" grid.
 const TYPED_STAGE_NAME={draft:'Draft',scrape:'Search',enrich:'Lookup',planner:'Planner'};
 
@@ -1846,7 +1855,7 @@ async function loadModels(){
 
 // Stages served by one call from the website, not a run: only a provider's own
 // models can answer them, and their default is not the Cursor CLI's.
-const DIRECT_ONLY={outreach:'Default (newest Claude Sonnet)',assistant:'Default (the outreach model)'};
+const DIRECT_ONLY={outreach:'Default (newest Claude Sonnet)',assistant:'Default (the outreach model)',chat:'Default (best under $1 per million)'};
 // The picker serves two forms: everyone's models (ids `m-<key>`) and one
 // account's (`am-<key>`). A key is a stage (`scrape`: every plan) or
 // `type.stage` (`report.scrape`: that kind of plan only).

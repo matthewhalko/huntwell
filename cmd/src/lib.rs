@@ -16,12 +16,15 @@
 //! account and the agent's own MCP server.
 
 pub mod agent;
+pub mod apply;
 pub mod artifact;
 pub mod aws;
 pub mod assets;
 pub mod browser;
 pub mod browserbase;
 pub mod bus;
+pub mod chat;
+pub mod emailfinder;
 pub mod cidr;
 pub mod cloudflare;
 pub mod cognito;

@@ -25,18 +25,18 @@ import { shine } from './glow.js'
 
 const KEY = 'recipe.linkedin_message'
 const MAX_STEPS = 14
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const norm = (s) => (s || '').toLowerCase().replace(/\s+/g, ' ').trim()
 
 /// Nothing here may wait for ever: a tab that never answers, or a server
 /// that never does, used to leave "Filling it in…" on screen with no end.
-function within(ms, what, promise) {
+export function within(ms, what, promise) {
   let t
   const late = new Promise((_, no) => (t = setTimeout(() => no(new Error(what + ' took too long')), ms)))
   return Promise.race([promise, late]).finally(() => clearTimeout(t))
 }
 
-async function inTab(tabId, func, args = []) {
+export async function inTab(tabId, func, args = []) {
   const [r] = await within(20000, 'the page', chrome.scripting.executeScript({ target: { tabId }, func, args }))
   return r?.result
 }
@@ -113,7 +113,7 @@ async function learn(state, item, say) {
   return work(state, item, say, 'linkedin_message', `Put my message in LinkedIn's message box for ${item.name || 'the person whose profile is open'}${item.company ? ' (' + item.company + ')' : ''}. ${item.subject ? 'There is a subject: use {{subject}} if the message window has a subject line.' : 'There is no subject: leave any subject line empty.'} The tab may already be partway there.`)
 }
 
-function loaded(tabId) {
+export function loaded(tabId) {
   return new Promise((done) => {
     const end = () => {
       chrome.tabs.onUpdated.removeListener(on)

@@ -118,6 +118,18 @@ pub static OUTREACH_DRAFTS: Limiter = Limiter::new(30, 60, 60);
 /// A task is a few dozen; this stops a loop that has run away.
 pub static ASSISTANT_STEPS: Limiter = Limiter::new(120, 60, 60);
 
+/// The Apply tab's model calls (a resume read, a form matched), per
+/// workspace: each is paid, and a person applying does a few a minute.
+pub static APPLY_CALLS: Limiter = Limiter::new(60, 60, 60);
+
+/// Chat questions, per person: each is a paid model call, and a person
+/// talking asks a few a minute.
+pub static CHAT_QUESTIONS: Limiter = Limiter::new(30, 60, 60);
+
+/// Email finder lookups, per workspace: each reads a site and makes paid
+/// checks, and a person looking people up does a few a minute.
+pub static EMAIL_LOOKUPS: Limiter = Limiter::new(20, 60, 60);
+
 /// Verification emails re-sent by one account: five an hour.
 pub static VERIFY_RESENDS: Limiter = Limiter::new(5, 60 * 60, 60 * 60);
 

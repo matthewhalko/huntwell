@@ -182,11 +182,42 @@ const LOGIN_SITES: { site: string; label: string; url: string }[] = [
   { site: 'wellfound', label: 'Wellfound', url: 'https://wellfound.com/login' },
 ]
 
+/// The right to collect from the platforms that forbid it, claimed by the
+/// workspace and recorded with a date (`store::PLATFORM_ACK_TEXT`).
+function PlatformAck() {
+  const { me, refresh } = useAuth()
+  const toast = useToast()
+  return (
+    <label className="check ack">
+      <input
+        type="checkbox"
+        checked={!!me?.platform_ack}
+        onChange={async (e) => {
+          try {
+            await api.put('/api/auth/me', { platform_ack: e.target.checked })
+            await refresh()
+          } catch (err: any) {
+            toast(err.message, true)
+          }
+        }}
+      />
+      <span>
+        I have the right to collect data from LinkedIn, Facebook, Instagram, X and Threads, and I accept responsibility
+        for doing so, including any claim brought by those platforms.{' '}
+        {me?.platform_ack_at ? (
+          <span className="muted">Accepted {fmtDate(me.platform_ack_at)} — applies to everyone in this workspace.</span>
+        ) : (
+          <span className="muted">Left unticked, plans skip those sites and they cannot be connected.</span>
+        )}
+      </span>
+    </label>
+  )
+}
+
 // Connect a signed-in session to a site once; runs reuse it when they read
 // pages on that site.
 function ConnectedLogins() {
   const toast = useToast()
-  const { me, refresh } = useAuth()
   const [conns, setConns] = useState<BrowserConnection[]>([])
   const [available, setAvailable] = useState(true)
   // Operator switch on the account. Null until we know: the section stays
@@ -248,7 +279,16 @@ function ConnectedLogins() {
 
   // Off for this account: the feature does not exist on the page. The admin
   // Users screen is what turns it on.
-  if (enabled !== true) return null
+  // The acknowledgement still is: a plan run on LinkedIn from Huntwell for
+  // Chrome needs it, and that uses no connected login.
+  if (enabled === null) return null
+  if (!enabled)
+    return (
+      <div className="card">
+        <h3>Restricted sites</h3>
+        <PlatformAck />
+      </div>
+    )
 
   return (
     <div className="card">
@@ -264,29 +304,7 @@ function ConnectedLogins() {
       {/* The restricted platforms. Off unless the account says it holds the
           right to collect there — recorded with a date, because that is what a
           dispute turns on. */}
-      <label className="check ack">
-        <input
-          type="checkbox"
-          checked={!!me?.platform_ack}
-          onChange={async (e) => {
-            try {
-              await api.put('/api/auth/me', { platform_ack: e.target.checked })
-              await refresh()
-            } catch (err: any) {
-              toast(err.message, true)
-            }
-          }}
-        />
-        <span>
-          I have the right to collect data from LinkedIn, Facebook, Instagram, X and Threads, and I accept responsibility
-          for doing so, including any claim brought by those platforms.{' '}
-          {me?.platform_ack_at ? (
-            <span className="muted">Accepted {fmtDate(me.platform_ack_at)} — applies to everyone in this workspace.</span>
-          ) : (
-            <span className="muted">Left unticked, plans skip those sites and they cannot be connected.</span>
-          )}
-        </span>
-      </label>
+      <PlatformAck />
 
       {!available ? (
         <p className="notice">Connected logins aren't set up on this server yet.</p>

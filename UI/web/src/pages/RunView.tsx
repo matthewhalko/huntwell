@@ -55,6 +55,8 @@ function startedBy(trigger: string): string {
   if (trigger === 'schedule') return 'A schedule'
   if (trigger === 'api') return 'The API'
   if (trigger === 'support') return 'Huntwell support'
+  if (trigger === 'extension') return 'Huntwell for Chrome'
+  if (trigger === 'browser') return 'Huntwell for Chrome, on LinkedIn'
   return trigger || '—'
 }
 

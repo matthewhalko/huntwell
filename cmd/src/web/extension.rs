@@ -52,8 +52,9 @@ pub fn public_router() -> Router<App> {
         .route("/me", get(me))
         .route("/queue", get(list_queue))
         .route("/stream", get(stream))
-        .route("/plans", get(plans))
+        .route("/plans", get(plans).post(new_plan))
         .route("/plans/{id}/run", post(run_plan))
+        .route("/plans/{id}/stop", post(stop_plan))
         .route("/people", get(people))
         .route("/draft", post(draft))
         .route("/assistant/step", post(super::ext_assistant::step))
@@ -61,6 +62,8 @@ pub fn public_router() -> Router<App> {
         .route("/outreach/{id}/sent", post(sent))
         .route("/outreach/{id}/unqueue", post(unqueue))
         .route("/signout", post(signout))
+        .merge(super::ext_apply::routes())
+        .merge(super::ext_linkedin::routes())
         .layer(axum::middleware::from_fn(cors))
 }
 
@@ -580,7 +583,14 @@ pub(super) async fn plans_json(state: &App, c: &Ext) -> Result<Value, Told> {
                 "last_run": p.last_execution_at,
                 "last_status": p.last_execution_status,
                 "people": matches!(p.plan.kind_of(), store::PlanKind::Prospects | store::PlanKind::Artifacts),
+                // A table of results: what the Apply tab lists as jobs to open.
+                "table": p.plan.kind_of() == store::PlanKind::Artifacts,
                 "running": p.active_execution_id.is_some(),
+                // It finds people, so it can search LinkedIn in this browser (`ext_linkedin.rs`).
+                "linkedin": p.plan.kind_of() == store::PlanKind::Prospects,
+                // Its search is still being written (or could not be): not runnable yet.
+                "drafting": store::draft_in_progress(&p.plan.draft_status),
+                "failed": store::normalize_draft_status(&p.plan.draft_status) == "failed",
             })
         })
         .collect();
@@ -607,17 +617,76 @@ async fn run_plan(State(state): State<App>, ConnectInfo(peer): ConnectInfo<Socke
     let _ = store::record_api_audit(&state.db, Some(c.workspace), Some(c.key_id), &c.ip, "ext-run", "/ext/v1/plans/run").await;
     match super::runner::start(&state, c.workspace, id, "extension", Default::default()).await {
         Ok(execution_id) => Json(json!({ "ok": true, "id": execution_id })).into_response(),
+        Err(e) => run_refused(&e),
+    }
+}
+
+/// Why a run could not start, as the panel is told it.
+pub(super) fn run_refused(e: &anyhow::Error) -> Response {
+    let msg = format!("{e:#}");
+    let code = if msg.contains("payment method") {
+        StatusCode::PAYMENT_REQUIRED
+    } else if msg.contains("already running") || msg.contains("cannot run yet") {
+        StatusCode::CONFLICT
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    refused(code, &msg)
+}
+
+/// Stop a plan's run: the person's own Stop, as in the app (the run ends
+/// `cancelled`). Only the plan is named; its active run is looked up here.
+async fn stop_plan(State(state): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Path(id): Path<i64>) -> Response {
+    let c = match ext_caller(&state, &headers, peer).await {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if !c.can_plans {
+        return refused(StatusCode::FORBIDDEN, "your role in this workspace can't stop runs");
+    }
+    let _ = store::record_api_audit(&state.db, Some(c.workspace), Some(c.key_id), &c.ip, "ext-run", "/ext/v1/plans/stop").await;
+    let active = match store::list_plans(&state.db, c.workspace).await {
+        Ok(list) => list.into_iter().find(|p| p.plan.plan_id == id).map(|p| p.active_execution_id),
         Err(e) => {
-            let msg = format!("{e:#}");
-            let code = if msg.contains("payment method") {
-                StatusCode::PAYMENT_REQUIRED
-            } else if msg.contains("already running") || msg.contains("cannot run yet") {
-                StatusCode::CONFLICT
-            } else {
-                StatusCode::BAD_REQUEST
-            };
-            refused(code, &msg)
+            tracing::error!("extension stop: {e:#}");
+            return refused(StatusCode::INTERNAL_SERVER_ERROR, "internal error");
         }
+    };
+    let Some(active) = active else { return refused(StatusCode::NOT_FOUND, "plan not found") };
+    let Some(execution_id) = active else { return Json(json!({ "ok": true })).into_response() };
+    match super::api::stop_run(&state, c.workspace, execution_id).await {
+        Ok(_) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => {
+            tracing::error!("extension stop: {e:#}");
+            refused(StatusCode::INTERNAL_SERVER_ERROR, "the run could not be stopped — try again")
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct NewPlan {
+    brief: String,
+}
+
+/// A new search plan from a sentence, through the app's own
+/// `create_plan_from_brief`: the row exists at once as `drafting`, and the
+/// search is written behind it. Nothing runs until Run is pressed.
+async fn new_plan(State(state): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr>, headers: HeaderMap, Json(b): Json<NewPlan>) -> Response {
+    let c = match ext_caller(&state, &headers, peer).await {
+        Ok(c) => c,
+        Err(r) => return r,
+    };
+    if !c.can_plans {
+        return refused(StatusCode::FORBIDDEN, "your role in this workspace can't create plans");
+    }
+    if let Err(wait) = crate::throttle::APPLY_CALLS.hit(&format!("plan:{}", c.workspace)) {
+        return refused(StatusCode::TOO_MANY_REQUESTS, &format!("that's a lot at once — try again in {wait}s"));
+    }
+    let _ = store::record_api_audit(&state.db, Some(c.workspace), Some(c.key_id), &c.ip, "ext-plan", "/ext/v1/plans").await;
+    let body = super::api::NewPlanBody { brief: b.brief, name: String::new(), target: None, effort: None, columns: Vec::new(), sites: String::new(), kind: None, require: None };
+    match super::api::create_plan_from_brief(&state, c.workspace, body).await {
+        Ok(p) => Json(json!({ "ok": true, "id": p.plan_id })).into_response(),
+        Err(e) => refused(StatusCode::BAD_REQUEST, &format!("{e:#}")),
     }
 }
 

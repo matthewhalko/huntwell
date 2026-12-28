@@ -8,18 +8,22 @@
 // None of them sends. `pageClick` refuses anything that reads as Send, Post,
 // Pay or the like; `pageType` never presses Enter.
 
-export function pageRead() {
+export function pageRead(list = false) {
   // What is read is sorted before it is cut, because where a page is cut
   // decides what can be done on it: a long page used to be read from the top
   // until 24,000 characters were spent, and a message window, which sites
   // draw at the very end of the page, was never seen. So: every box that
   // takes text is kept; buttons from the top and from the end; then text and
   // links, top first, with a little of the end. The server takes 30,000.
-  const FIELDS = 5000
-  const BUTTONS_TOP = 6000
-  const BUTTONS_END = 5000
-  const TEXT_TOP = 8000
+  // `list`: a page of search results, read for who is on it (linkedinrun.js).
+  // The room goes to its text and links, and a link that wraps a whole result
+  // keeps more of its words.
+  const FIELDS = list ? 1500 : 5000
+  const BUTTONS_TOP = list ? 1000 : 6000
+  const BUTTONS_END = list ? 500 : 5000
+  const TEXT_TOP = list ? 20000 : 8000
   const TEXT_END = 2500
+  const LABEL = list ? 400 : 120
   const MAX_LINES = 8000
   const lines = []
   let n = 0
@@ -33,12 +37,23 @@ export function pageRead() {
       return null
     }
   }
-  const label = (el) => flat(el.getAttribute('aria-label') || el.innerText || el.getAttribute('aria-placeholder') || el.getAttribute('data-placeholder') || el.placeholder || el.title || el.alt || el.name || '').slice(0, 120)
+  // A form control's own <label>, where it has no words of its own.
+  const labelled = (el) => {
+    try {
+      return el.labels && el.labels.length ? el.labels[0].innerText : ''
+    } catch {
+      return ''
+    }
+  }
+  const label = (el) => flat(el.getAttribute('aria-label') || el.innerText || labelled(el) || el.getAttribute('aria-placeholder') || el.getAttribute('data-placeholder') || el.placeholder || el.title || el.alt || el.name || '').slice(0, LABEL)
   const kindOf = (el) => {
     const tag = el.tagName
     const role = el.getAttribute('role')
     if (tag === 'A' && el.href) return 'link'
     if (tag === 'BUTTON' || role === 'button' || (tag === 'INPUT' && ['button', 'submit'].includes(el.type))) return 'button'
+    // A list a page draws itself: what opens it, and the choices in it.
+    if (role === 'combobox' && tag !== 'INPUT' && tag !== 'SELECT' && tag !== 'TEXTAREA') return 'button'
+    if (role === 'option' || role === 'menuitem' || role === 'menuitemradio' || role === 'radio') return 'option'
     if (tag === 'INPUT') return ['hidden', 'password', 'file'].includes(el.type) ? null : `input ${el.type || 'text'}`
     if (tag === 'TEXTAREA' || role === 'textbox' || el.isContentEditable) return 'textbox'
     if (tag === 'SELECT') return 'select'
@@ -72,12 +87,12 @@ export function pageRead() {
         n += 1
         c.setAttribute('data-hw-ref', String(n))
         let line = `[${n}] ${kind} "${label(c).replace(/"/g, "'")}"`
-        if (kind === 'link') line += ` -> ${c.href.slice(0, 160)}`
+        if (kind === 'link') line += ` -> ${(list && /\/in\//.test(c.pathname) ? c.origin + c.pathname : c.href).slice(0, 160)}`
         if (kind === 'textbox' || kind.startsWith('input')) {
           const has = flat(c.value || (c.isContentEditable ? c.innerText : '')).slice(0, 200)
           if (has) line += ` (holds: ${has})`
         }
-        push(kind === 'button' ? 'button' : kind === 'link' ? 'text' : 'field', line)
+        push(kind === 'button' || kind === 'option' ? 'button' : kind === 'link' ? 'text' : 'field', line)
         continue
       }
       if (/^H[1-6]$/.test(c.tagName)) {

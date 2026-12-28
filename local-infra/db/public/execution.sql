@@ -89,3 +89,8 @@ ALTER TABLE public.execution ADD COLUMN IF NOT EXISTS stopped_note varchar(300) 
 -- up and ends 'succeeded' with what it found (stopped_reason 'operator', which
 -- the customer's pages do not show).
 ALTER TABLE public.execution ADD COLUMN IF NOT EXISTS stop_requested boolean NOT NULL DEFAULT false;
+-- When the run's own process took it. Set once, by the process, before it does
+-- anything: a second process handed the same run (two supervisors that both
+-- saw it queued) or one started after the run was cancelled finds it taken or
+-- over and leaves at once (store::take_execution). One run, one process.
+ALTER TABLE public.execution ADD COLUMN IF NOT EXISTS process_taken_at timestamptz;

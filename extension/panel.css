@@ -265,3 +265,40 @@ select { width: 100%; font: inherit; font-weight: 700; color: var(--text); backg
 
 .empty { text-align: center; padding: 22px 12px; border: 1.5px dashed var(--border); border-radius: var(--radius); margin-top: 8px; }
 .empty p { margin: 0 0 6px; }
+
+/* ---- Apply (apply.js): the resume, one button, and what is left for the person ---- */
+.seg { display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-bottom: 14px; }
+.seg-btn { flex: 1; font: inherit; font-weight: 700; background: none; border: 0; color: var(--text-2); padding: 8px; cursor: pointer; }
+.seg-btn + .seg-btn { border-left: 1px solid var(--border); }
+.seg-btn[aria-checked='true'] { background: var(--accent); color: var(--on-accent, #fff); }
+.drop { display: flex; flex-direction: column; align-items: center; gap: 2px; text-align: center; padding: 18px 12px; margin-bottom: 10px; border: 1.5px dashed var(--border); border-radius: var(--radius); cursor: pointer; overflow-wrap: anywhere; }
+.drop:hover, .drop:focus-visible, .drop.over { border-color: var(--accent); outline: none; }
+.drop.over { background: var(--surface); }
+.drop.busy { pointer-events: none; opacity: 0.7; }
+.apply-count { font-weight: 700; margin: 12px 0 6px; }
+.needs { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.needs:empty { display: none; }
+.need { display: flex; align-items: center; gap: 8px; padding: 9px 12px; }
+.need + .need { border-top: 1px solid var(--border); }
+.need-text { flex: 1; min-width: 0; }
+.need-label { font-weight: 700; font-size: 13px; overflow-wrap: anywhere; }
+.need-why { color: var(--text-2); font-size: 12px; }
+.need .btn { flex: none; }
+.fold { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; }
+.fold > summary { font-weight: 900; font-size: 15px; cursor: pointer; margin-bottom: 8px; }
+.fold-head { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-2); margin: 12px 0 6px; }
+.fold select, .fold textarea { width: 100%; }
+.fold textarea { resize: vertical; font: inherit; }
+#jobs-plan { margin-bottom: 4px; }
+.item.applied { opacity: 0.6; }
+.need.flag .need-label { font-weight: 400; }
+.need.flag .need-why { color: var(--bad); font-weight: 700; }
+#plan-new, #plan-form { margin-bottom: 10px; }
+.plan .item-head { align-items: center; }
+.plan .btn { flex: none; }
+.run-split { flex: none; }
+.run-split > .btn:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.run-split .caret { color: #fff; margin-left: 1px; }
+.run-split .app-menu { left: auto; right: 0; }
+.plan-note { color: var(--text-2); font-size: 12.5px; margin-top: 6px; }
+.plan-note.stuck { color: var(--bad); }

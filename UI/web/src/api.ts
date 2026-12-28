@@ -386,7 +386,7 @@ export interface Run {
   /// Searches made through the search API; 0 = it searched in the browser.
   web_searches?: number
   /// Why it ended before its work was done ('' = it did not), and what it had found by then.
-  stopped_reason?: '' | 'low_yield' | 'token_limit'
+  stopped_reason?: '' | 'low_yield' | 'token_limit' | 'linkedin'
   stopped_note?: string
   /// Billable tokens this run spent, and what that comes to at your rate.
   tokens: number
@@ -728,4 +728,49 @@ export interface ContactImportResult {
   already: number
   skipped: number
   contact_id: number | null
+}
+
+/** One person looked up with the email finder (`/api/email-finder`). */
+export interface EmailGuess {
+  email_guess_id: number
+  name: string
+  website: string
+  /** Empty when nothing was worth offering. */
+  email: string
+  confidence: 'verified' | 'found' | 'likely' | 'guess' | 'none'
+  pattern: string
+  source: string
+  /** Why it is not verified: catchall, unanswered, check_failed, none_valid, no_mail_server. */
+  reason: string
+  checks: number
+  detail: {
+    /** The best five still possible, the answer first. */
+    guesses?: { email: string; pattern: string; source: string; verdict: string }[]
+    tried?: { email: string; pattern: string; verdict: string }[]
+    mail_domain?: string
+    pages?: number
+    patterns?: [string, number][]
+    addresses?: { email: string; page: string; pattern: string; shared: boolean }[]
+  } | null
+  created_by_name: string
+  created_at: string
+}
+
+/** A conversation with the model (`/api/chat`): the asker's alone. */
+export interface Chat {
+  chat_id: number
+  title: string
+  created_at: string
+  updated_at: string
+}
+
+export interface ChatMessage {
+  chat_message_id: number
+  role: 'user' | 'assistant'
+  /** The person's words, or the answer as Markdown. */
+  body: string
+  /** An answer, rendered by the server (raw HTML escaped). */
+  html?: string
+  web_searches: number
+  created_at: string
 }

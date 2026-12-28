@@ -333,6 +333,34 @@ pub fn signup_invite(name: &str, link: &str, valid_days: i64) -> Email {
     }
 }
 
+/// A nudge for someone invited who has not signed up: sent by an operator from
+/// the waitlist, with a new link (the earlier one stops working).
+pub fn signup_reminder(name: &str, link: &str, valid_days: i64) -> Email {
+    let hello = if name.trim().is_empty() { "Hi".to_string() } else { format!("Hi {}", name.trim()) };
+    let body = format!(
+        "{}{}{}{}{}{}",
+        h1("Your Huntwell invitation is waiting"),
+        p(&format!("{hello} — we saved you a place on Huntwell and it is still yours. Creating your account takes a minute.")),
+        p("Describe who or what you are looking for in a sentence, and Huntwell searches the web for it, keeps the list current, and tells you when something new turns up."),
+        button("Create your account", link),
+        fallback(link),
+        format!(
+            r#"<p style="margin:14px 0 0;color:{MUTED};font-size:13px;line-height:1.6;">This link replaces the one in our earlier email. It is for this address only and expires in {valid_days} days.</p>"#
+        ),
+    );
+    Email {
+        subject: "Your Huntwell invitation is waiting".into(),
+        html: layout("Your place on Huntwell is still yours.", &body),
+        text: format!(
+            "{hello} — we saved you a place on Huntwell and it is still yours. Creating your account takes a minute.\n\n\
+             Describe who or what you are looking for in a sentence, and Huntwell searches the web for it,\n\
+             keeps the list current, and tells you when something new turns up.\n\n\
+             Create your account:\n{link}\n\n\
+             This link replaces the one in our earlier email. It is for this address only and expires in {valid_days} days.\n"
+        ),
+    }
+}
+
 /// Sent once, when someone first asks to be let in. Says we will email them
 /// for access, and that there is nothing else to do.
 pub fn waitlist_received(name: &str) -> Email {
@@ -965,6 +993,7 @@ mod tests {
             ("password_reset", password_reset("Ada", "271044", "https://huntwell.ai/forgot?token=hwr_0123abcd")),
             ("welcome", welcome("Ada", "https://app.example.com/app")),
             ("invite", invite("Acme", "Bob", "member", "https://app.example.com/join/tok")),
+            ("signup_reminder", signup_reminder("Ada", "https://huntwell.ai/signup?invite=hwi_0123abcd", 14)),
             ("new_records", new_records("Dental practices in Akron", "results", 12, 48, &sample_cards(), "https://app.example.com/app/plans/7")),
             ("support_reminder", support_reminder("Robin", &["Yes! Huntwell can collect commercial listings in Austin.".to_string(), "Tell me which sites you use and I'll suggest a plan.".to_string()], "https://huntwell.ai/#support=hwc_0123abcd")),
             ("support_reply", support_reply("Robin", "Yes! Huntwell can collect commercial listings in Austin.\nTell me which sites you use and I'll suggest a plan.", "https://huntwell.ai/#support=hwc_0123abcd")),
@@ -1008,6 +1037,10 @@ mod tests {
         assert_eq!(m.subject, "You're invited to Huntwell");
         assert!(m.html.contains(link) && m.text.contains(link));
         assert!(m.text.contains("Hi Ada") && m.text.contains("14 days"));
+        let r = signup_reminder("Ada", link, 14);
+        assert_eq!(r.subject, "Your Huntwell invitation is waiting");
+        assert!(r.html.contains(link) && r.text.contains(link));
+        assert!(r.text.contains("Hi Ada") && r.text.contains("14 days") && r.text.contains("replaces"));
         let w = waitlist_received("");
         assert_eq!(w.subject, "You're on the Huntwell waitlist");
         assert!(w.text.starts_with("Thanks —"));

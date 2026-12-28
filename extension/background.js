@@ -8,6 +8,7 @@
 
 import { api, targetUrl } from './lib.js'
 import { driveLinkedIn, findOnLinkedIn } from './driver.js'
+import { runOnLinkedIn } from './linkedinrun.js'
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {})
@@ -116,9 +117,64 @@ async function next(tabId, channel) {
   await chrome.tabs.update(tabId, { url: targetUrl(item) })
 }
 
+/// The plan searching LinkedIn in this browser now (one at a time), and what
+/// the last one came to. In session storage for a panel opened meanwhile.
+let searching = null // { planId, executionId, halt }
+
+async function tellSearch(planId, note, state) {
+  const search = { planId, note, state }
+  await chrome.storage.session.set({ search })
+  chrome.runtime.sendMessage({ type: 'search', ...search }).catch(() => {})
+}
+
+async function searchLinkedIn(planId) {
+  if (searching) return { error: 'another plan is already searching LinkedIn in this browser' }
+  const me = (searching = { planId, halt: false })
+  try {
+    me.executionId = (await api(`/plans/${planId}/linkedin`, { method: 'POST' })).id
+  } catch (e) {
+    searching = null
+    throw e
+  }
+  await tellSearch(planId, 'Opening LinkedIn…', 'on')
+  ;(async () => {
+    let note = ''
+    let state = 'done'
+    try {
+      const r = await runOnLinkedIn(planId, me.executionId, (n) => tellSearch(planId, n, 'on'), () => me.halt)
+      if (!r.ended) {
+        const bits = []
+        if (r.found) bits.push(`${r.found} added`)
+        if (r.looking_up) bits.push(`${r.looking_up} sent for lookup`)
+        else if (r.waiting) bits.push(`${r.waiting} waiting for the next run`)
+        note = r.note || r.error || (bits.length ? '' : 'Nobody new found on LinkedIn')
+        if (r.note || r.error) state = 'stuck'
+        note = [note, bits.join(' · ')].filter(Boolean).join(' ')
+      }
+    } catch (e) {
+      note = e.message || String(e)
+      state = 'stuck'
+    }
+    searching = null
+    tellSearch(planId, note, state)
+  })()
+  return { ok: true }
+}
+
 async function handle(msg, sender) {
   const tabId = sender.tab?.id
   switch (msg.type) {
+    case 'search-linkedin':
+      return searchLinkedIn(Number(msg.planId))
+    case 'search-stop':
+      if (searching?.planId === Number(msg.planId)) searching.halt = true
+      return { ok: true }
+    // A panel opening: what is going on here, and nothing if the worker that
+    // was doing it is gone.
+    case 'search-now': {
+      const { search } = await chrome.storage.session.get('search')
+      return { search: search && (search.state !== 'on' || searching) ? search : null }
+    }
     case 'open':
       return open(msg.item)
     // A content script asking what, if anything, it should fill on its tab.
